@@ -105,22 +105,31 @@ local test database to verify the mailbox routes.
 
 ### Mailbox API
 
-#### Default categorization
+#### Categorization
 
 Apply migrations before starting the API and worker. Use an AI Gateway project
 with Gateway-managed provider credentials (no BYOK). Run
-`bun src/probe-categorization.ts` to compare Jev and d1.2 on synthetic emails.
+`bun src/probe-categorization.ts` to compare Jev and d1.2 and test the proposal
+model on synthetic emails.
 The probe and worker use the AI SDK's built-in Gateway authentication.
 For local OIDC, the SDK can use a Vercel CLI-linked project to resolve and
 refresh development credentials. No manual token export is needed.
 The worker defaults to `typesafe-ai/jev`; `CATEGORIZATION_MODEL` can override it
 with another model that meets both privacy requirements.
+Proposals use `CATEGORIZATION_PROPOSAL_MODEL` (default `openai/gpt-4.1-mini`).
+Gateway lists OpenAI as supporting both policies, but actual availability depends
+on the model, account and region; verify with the probe. ZDR requires an eligible
+Gateway account. Never use BYOK without independently ensuring both guarantees:
+Gateway does not enforce the no-training filter on BYOK.
 Run `bun src/categorization-worker.ts` alongside the API with the same database.
 Both ZDR and no prompt training are required
-for every decision; there is no fallback to a less restrictive request.
+for every decision and proposal; there is no fallback to a less restrictive request.
 
 `POST /v1/mailboxes/:mailboxId/categorization` enables categorization and queues
 up to 200 recent inbox messages. `GET` on the same path returns progress.
+The response includes `taxonomy: { version, prompt, categories }`; the default
+taxonomy contains primary, updates, promotions, newsletters, and the reserved
+system category `uncategorized`.
 `DELETE` stops categorization, removes incomplete summaries and leases, and
 retains completed categories. A later `POST` can enable it again. A model
 request already in flight cannot be recalled, but its result will not be saved
@@ -128,15 +137,44 @@ after the stop.
 Message lists and message details include `category` for completed
 classifications. Inbox lists queue unseen messages for enabled mailboxes.
 
+`POST /v1/mailboxes/:mailboxId/categorization/propose` accepts JSON
+`{"prompt":"..."}` and returns `{prompt,categories:[{id,name,description}]}`.
+The server sends up to 30 recent inbox summaries (sender, subject and preview,
+bounded to 256, 300 and 600 characters) and the prompt to the private model;
+message IDs and bodies are excluded. The response is a draft and does not change
+the taxonomy. Prompts must be nonempty and at most 2,000 characters.
+
+`POST /v1/mailboxes/:mailboxId/categorization/apply` accepts
+`{prompt,categories,version}`. Supply the currently observed version; concurrent
+updates return 409. A stop or enable during the provider fetch also causes 409;
+fetch the current status before retrying. It enables the new taxonomy and queues up to 200 recent inbox
+messages, fetched before the atomic change. If the provider fetch fails, the
+taxonomy remains unchanged. Categories must contain 2–8 unique IDs and names,
+with lowercase ASCII IDs starting with a letter, at most 40 characters, using
+letters, digits, hyphens or underscores. Names and descriptions are required
+and limited to 80 and 300 characters respectively. `uncategorized` is reserved
+and added by the server. Apply increments the version even for identical
+definitions; previous manual overrides and completed results remain stored under
+their original version but are not returned or reused. In-flight requests cannot
+be recalled; their results are discarded if the generation or version changes.
+
+Message list, detail, and batch-get responses include a top-level `taxonomy`
+with the same version and category definitions used for their message categories.
+When categorization storage is unavailable, `taxonomy` is null and no categories
+are included. Use this response taxonomy to label categories, not a separately
+fetched settings response that could have changed concurrently.
+
 `PUT /v1/mailboxes/:mailboxId/messages/:messageId/category` requires a Mailbit
-session and an owned mailbox. Send `application/json` with exactly one field,
-for example `{"category":"uncategorized"}`. Allowed values are `primary`,
-`updates`, `promotions`, `newsletters`, and `uncategorized`. A successful
-response is `200` with `{"category":"uncategorized"}`. The message ID is
+session and an owned mailbox. Send `application/json` with the category and
+the version of the taxonomy displayed to the user, for example
+`{"category":"uncategorized","version":1}`. Allowed values are IDs in the active
+taxonomy, including `uncategorized`. A successful response is `200` with
+`{"category":"uncategorized","version":1}`. A stale version returns 409 and
+does not save; refresh the taxonomy and ask the user to choose again. The message ID is
 validated but is not checked with the provider; no provider permission or
 network request is required for the correction. The last saved manual choice
-wins, including after stopping or restarting the worker and across taxonomy
-versions. It cancels queued work; an in-flight model request cannot be
+wins within the active taxonomy, including after stopping or restarting the worker.
+It cancels queued work; an in-flight model request cannot be
 recalled, but its result cannot replace the choice. Manual categories count as
 completed in the categorization status. Mailbit does not modify the source
 mailbox.

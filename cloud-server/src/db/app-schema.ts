@@ -1,6 +1,6 @@
 import { boolean, integer, jsonb, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
 import { account, user } from "./auth-schema";
-import type { boundedSummary, Category } from "../services/categorization";
+import type { boundedSummary, Category, CategoryDefinition } from "../services/categorization";
 
 export const userSettings = pgTable("user_settings", {
   userId: text("user_id").references(() => user.id, { onDelete: "cascade" }).primaryKey(),
@@ -18,13 +18,18 @@ export const userSettings = pgTable("user_settings", {
 export const categorizationMailbox = pgTable("categorization_mailbox", {
   mailboxId: text("mailbox_id").references(() => account.id, { onDelete: "cascade" }).primaryKey(),
   generation: text(),
+  version: integer().notNull().default(1),
+  revision: text().notNull().default("initial"),
+  prompt: text(),
+  categories: jsonb().$type<CategoryDefinition[]>(),
 });
 
 export const categorizationOverride = pgTable("categorization_override", {
   mailboxId: text("mailbox_id").notNull().references(() => categorizationMailbox.mailboxId, { onDelete: "cascade" }),
   messageId: text("message_id").notNull(),
+  version: integer().notNull().default(1),
   category: text().$type<Category>().notNull(),
-}, (table) => [primaryKey({ columns: [table.mailboxId, table.messageId] })]);
+}, (table) => [primaryKey({ columns: [table.mailboxId, table.messageId, table.version] })]);
 
 export const categorizationItem = pgTable("categorization_item", {
   mailboxId: text("mailbox_id").notNull().references(() => categorizationMailbox.mailboxId, { onDelete: "cascade" }),

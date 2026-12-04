@@ -1,0 +1,1 @@
+ALTER TABLE "categorization_mailbox" ADD COLUMN "revision" text DEFAULT 'initial' NOT NULL;

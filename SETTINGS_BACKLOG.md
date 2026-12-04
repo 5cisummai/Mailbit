@@ -40,7 +40,7 @@ Already in Settings: **Theme** (System, Light, Dark), **Mail list view** (Split 
 ### Smart categorization, later
 - [ ] Let users correct a message’s label and optionally create an explicit sender rule.
 - [ ] Add category tabs after category results can be paginated independently of the inbox page.
-- [ ] Add the **Sort by…** setup: use the user’s prompt and a bounded recent-mail sample to propose categories, preview the definitions, then apply and reclassify.
+- [x] Add the **Sort by…** setup: use the user’s prompt and a bounded recent-mail sample to propose categories, preview the definitions, then apply and reclassify.
 
 ### App and support
 - [x] Add an About page with version and platform.

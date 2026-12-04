@@ -36,6 +36,20 @@
       "when": 1796357882927,
       "tag": "0004_gifted_randall",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796359828501,
+      "tag": "0005_stiff_sally_floyd",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796360413819,
+      "tag": "0006_modern_firestar",
+      "breakpoints": true
     }
   ]
 }

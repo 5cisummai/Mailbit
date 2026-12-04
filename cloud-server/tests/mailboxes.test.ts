@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import app from "../src/app";
-import { db } from "../src/db/client";
+import { db, sql as pg } from "../src/db/client";
 import { account, user } from "../src/db/auth-schema";
 import { categorizationItem, categorizationMailbox, categorizationOverride } from "../src/db/app-schema";
 import { beginCategorization, categoryResults, enqueue, runCategorizationOnce, stopCategorization } from "../src/services/categorization-jobs";
@@ -70,6 +70,26 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+test("taxonomy migration preserves existing manual overrides as version one", async () => {
+  const migration = await Bun.file(new URL("../drizzle/0005_stiff_sally_floyd.sql", import.meta.url)).text();
+  const revisionMigration = await Bun.file(new URL("../drizzle/0006_modern_firestar.sql", import.meta.url)).text();
+  await pg.begin(async (tx) => {
+    await tx.unsafe(`create temporary table categorization_mailbox (mailbox_id text primary key, generation text) on commit drop`);
+    await tx.unsafe(`create temporary table categorization_override (mailbox_id text not null, message_id text not null, category text not null,
+      constraint categorization_override_mailbox_id_message_id_pk primary key (mailbox_id, message_id)) on commit drop`);
+    await tx`insert into categorization_mailbox values ('box', 'old-generation')`;
+    await tx`insert into categorization_override values ('box', 'message', 'primary')`;
+    for (const statement of migration.split("--> statement-breakpoint")) await tx.unsafe(statement);
+    for (const statement of revisionMigration.split("--> statement-breakpoint")) await tx.unsafe(statement);
+    const [box] = await tx`select * from categorization_mailbox`;
+    const [manual] = await tx`select * from categorization_override`;
+    expect(box).toMatchObject({ version: 1, revision: "initial", prompt: null, categories: null, generation: "old-generation" });
+    expect(manual).toMatchObject({ version: 1, category: "primary" });
+    await tx`insert into categorization_override values ('box', 'message', 'home', 2)`;
+    expect(await tx`select * from categorization_override`).toHaveLength(2);
+  });
+});
+
 test("manual categories are authenticated, validated, mailbox-scoped and durable", async () => {
   const otherUserId = crypto.randomUUID();
   const otherMailboxId = crypto.randomUUID();
@@ -82,17 +102,17 @@ test("manual categories are authenticated, validated, mailbox-scoped and durable
   try {
     expect((await put('{"category":"primary"}', false)).status).toBe(401);
     expect((await put('{"category":"primary"}', true, `/v1/mailboxes/${otherMailboxId}/messages/m1/category`)).status).toBe(404);
-    for (const body of ["null", "[]", "{}", "{", '{"category":"__proto__"}', '{"category":null}', '{"category":"primary","extra":1}']) {
+    for (const body of ["null", "[]", "{}", "{", '{"category":"primary"}', '{"category":"__proto__","version":1}', '{"category":null,"version":1}', '{"category":"primary","version":1,"extra":1}', '{"category":"primary","version":0}', '{"category":"primary","version":"1"}']) {
       expect((await put(body)).status).toBe(400);
     }
     expect((await put('{"category":"primary"}', true, path, "text/plain")).status).toBe(415);
     expect((await put(JSON.stringify({ category: "x".repeat(5000) }))).status).toBe(413);
     expect((await put('{"category":"primary"}', true, `/v1/mailboxes/${googleId}/messages/${"x".repeat(513)}/category`)).status).toBe(400);
     for (const category of ["primary", "updates", "promotions", "newsletters", "uncategorized"]) {
-      const response = await put(JSON.stringify({ category }));
+      const response = await put(JSON.stringify({ category, version: 1 }));
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(await response.json()).toEqual({ category });
+      expect(await response.json()).toEqual({ category, version: 1 });
     }
     expect(await categoryResults(googleId, ["m1"])).toEqual(new Map([["m1", "uncategorized"]]));
     expect(await categoryResults(microsoftId, ["m1"])).toEqual(new Map());
@@ -102,13 +122,13 @@ test("manual categories are authenticated, validated, mailbox-scoped and durable
       method: "POST", headers: { ...headers(), "content-type": "application/json" }, body: '{"ids":["m1"]}',
     });
     expect((await batch.json() as any).results[0].message.category).toBe("uncategorized");
-    expect((await put('{"category":"newsletters"}', true, `/v1/mailboxes/${googleId}/messages/all1/category`)).status).toBe(200);
+    expect((await put('{"category":"newsletters","version":1}', true, `/v1/mailboxes/${googleId}/messages/all1/category`)).status).toBe(200);
     expect((await (await app.request(`/v1/mailboxes/${googleId}/messages?folder=all`, { headers: headers() })).json() as any).messages[0].category).toBe("newsletters");
     await beginCategorization(googleId);
     await enqueue(googleId, [{ id: "m1", sender: "private", subject: "private", preview: "private" }]);
     expect(await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId))).toEqual([]);
     await db.insert(categorizationItem).values({ mailboxId: googleId, messageId: "previous", version: taxonomyVersion, category: "primary", expiresAt: new Date() });
-    expect((await put('{"category":"updates"}', true, `/v1/mailboxes/${googleId}/messages/previous/category`)).status).toBe(200);
+    expect((await put('{"category":"updates","version":1}', true, `/v1/mailboxes/${googleId}/messages/previous/category`)).status).toBe(200);
     expect(await categoryResults(googleId, ["previous"])).toEqual(new Map([["previous", "updates"]]));
     expect((await (await app.request(`/v1/mailboxes/${googleId}/categorization`, { headers: headers() })).json() as any).completed).toBe(3);
     await stopCategorization(googleId);
@@ -120,6 +140,201 @@ test("manual categories are authenticated, validated, mailbox-scoped and durable
     await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
   }
 });
+
+test("custom taxonomy applies with version concurrency and archives old overrides", async () => {
+  const path = `/v1/mailboxes/${googleId}/categorization`;
+  const custom = [{ id: "work", name: "Work", description: "Work mail" }, { id: "home", name: "Home", description: "Personal mail" }];
+  const apply = (version: number, categories = custom) => app.request(`${path}/apply`, {
+    method: "POST", headers: { ...headers(), "content-type": "application/json" },
+    body: JSON.stringify({ prompt: "Group by context", categories, version }),
+  });
+  try {
+    expect((await app.request(`${path}/apply`, { method: "POST" })).status).toBe(401);
+    const initial = await (await app.request(path, { headers: headers() })).json() as any;
+    expect(initial.taxonomy).toMatchObject({ version: 1, prompt: null });
+    expect(initial.taxonomy.categories.map((category: any) => category.id)).toEqual(["primary", "updates", "promotions", "newsletters", "uncategorized"]);
+    expect((await app.request(`/v1/mailboxes/${googleId}/messages/m1/category`, {
+      method: "PUT", headers: { ...headers(), "content-type": "application/json" }, body: '{"category":"primary","version":1}',
+    })).status).toBe(200);
+    expect((await apply(1, [{ ...custom[0]!, id: "uncategorized" }, custom[1]!])).status).toBe(400);
+    const applied = await apply(1);
+    expect(applied.status).toBe(200);
+    expect(await applied.json()).toMatchObject({ enabled: true, version: 2, taxonomy: { version: 2, prompt: "Group by context", categories: [...custom, { id: "uncategorized" }] } });
+    expect((await apply(1)).status).toBe(409);
+    expect(await categoryResults(googleId, ["m1"])).toEqual(new Map());
+    expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toMatchObject([{ messageId: "m1", version: 1, category: "primary" }]);
+    const queued = await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId));
+    expect(queued).toMatchObject([{ messageId: "m1", version: 2 }]);
+    const put = (category: string, version = 2) => app.request(`/v1/mailboxes/${googleId}/messages/m1/category`, {
+      method: "PUT", headers: { ...headers(), "content-type": "application/json" }, body: JSON.stringify({ category, version }),
+    });
+    expect((await put("uncategorized", 1)).status).toBe(409);
+    expect((await put("primary")).status).toBe(400);
+    expect((await put("work")).status).toBe(200);
+    expect(await categoryResults(googleId, ["m1"])).toEqual(new Map([["m1", "work"]]));
+    const [a, b] = await Promise.all([apply(2), apply(2)]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(await categoryResults(googleId, ["m1"])).toEqual(new Map());
+    expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toHaveLength(2);
+  } finally {
+    await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
+  }
+});
+
+test("proposal endpoint validates and fails closed without activating a taxonomy", async () => {
+  const path = `/v1/mailboxes/${googleId}/categorization/propose`;
+  const post = (body: string, token = true) => app.request(path, {
+    method: "POST", headers: { ...(token ? headers() : {}), "content-type": "application/json" }, body,
+  });
+  try {
+    expect((await post('{"prompt":"sort"}', false)).status).toBe(401);
+    for (const body of ["null", "{}", '{"prompt":""}', '{"prompt":"ok","extra":1}', JSON.stringify({ prompt: "x".repeat(2001) })]) {
+      expect((await post(body)).status).toBe(400);
+    }
+    const response = await post('{"prompt":"sort"}');
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ message: "Could not generate a private category proposal." });
+    expect((await (await app.request(`/v1/mailboxes/${googleId}/categorization`, { headers: headers() })).json() as any).taxonomy.version).toBe(1);
+  } finally {
+    await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
+  }
+});
+
+for (const state of ["disabled", "enabled", "reenabled"] as const) {
+  test(`stop invalidates apply in flight while ${state}`, async () => {
+    const started = deferred<void>();
+    const release = deferred<void>();
+    const previousFetch = globalThis.fetch;
+    const path = `/v1/mailboxes/${googleId}/categorization`;
+    const categories = [{ id: "work", name: "Work", description: "Work" }, { id: "home", name: "Home", description: "Home" }];
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/messages")) {
+        started.resolve();
+        await release.promise;
+      }
+      return previousFetch(input, init);
+    }) as typeof fetch;
+    try {
+      if (state !== "disabled") await beginCategorization(googleId);
+      const pending = app.request(`${path}/apply`, {
+        method: "POST", headers: { ...headers(), "content-type": "application/json" },
+        body: JSON.stringify({ prompt: "Group", categories, version: 1 }),
+      });
+      await started.promise;
+      expect((await app.request(path, { method: "DELETE", headers: headers() })).status).toBe(200);
+      if (state === "reenabled") await beginCategorization(googleId);
+      release.resolve();
+      expect((await pending).status).toBe(409);
+      const status = await (await app.request(path, { headers: headers() })).json() as any;
+      expect(status).toMatchObject({ enabled: state === "reenabled", version: 1 });
+      expect(await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId))).toEqual([]);
+    } finally {
+      release.resolve();
+      globalThis.fetch = previousFetch;
+      await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
+    }
+  });
+}
+
+test("message responses bind categories to the same taxonomy snapshot", async () => {
+  const updated = deferred<void>();
+  const release = deferred<void>();
+  const categories = [{ id: "work", name: "Work", description: "Work" }, { id: "home", name: "Home", description: "Home" }];
+  try {
+    await beginCategorization(googleId);
+    const transition = pg.begin(async (tx) => {
+      await tx`select * from categorization_mailbox where mailbox_id = ${googleId} for update`;
+      await tx`update categorization_mailbox set version = 2, categories = ${JSON.stringify(categories)}::jsonb, prompt = 'Group' where mailbox_id = ${googleId}`;
+      await tx`insert into categorization_override (mailbox_id, message_id, version, category) values (${googleId}, 'm1', 2, 'work')`;
+      updated.resolve();
+      await release.promise;
+    });
+    await updated.promise;
+    const list = app.request(`/v1/mailboxes/${googleId}/messages`, { headers: headers() });
+    release.resolve();
+    await transition;
+    const page = await (await list).json() as any;
+    expect(page.taxonomy).toMatchObject({ version: 2, prompt: "Group" });
+    expect(page.taxonomy.categories).toContainEqual(categories[0]);
+    expect(page.messages[0].category).toBe("work");
+    const detail = await (await app.request(`/v1/mailboxes/${googleId}/messages/m1`, { headers: headers() })).json() as any;
+    expect(detail.taxonomy.version).toBe(2);
+    expect(detail.message.category).toBe("work");
+    const batch = await (await app.request(`/v1/mailboxes/${googleId}/messages/batch-get`, {
+      method: "POST", headers: { ...headers(), "content-type": "application/json" }, body: '{"ids":["m1"]}',
+    })).json() as any;
+    expect(batch.taxonomy.version).toBe(2);
+    expect(batch.results[0].message.category).toBe("work");
+    const status = await (await app.request(`/v1/mailboxes/${googleId}/categorization`, { headers: headers() })).json() as any;
+    expect(status.version).toBe(status.taxonomy.version);
+  } finally {
+    release.resolve();
+    await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
+  }
+});
+
+test("a stale manual correction cannot write a reused category ID", async () => {
+  const updated = deferred<void>();
+  const release = deferred<void>();
+  const definitions = [{ id: "primary", name: "Different meaning", description: "New definition" }, { id: "home", name: "Home", description: "Home" }];
+  try {
+    await beginCategorization(googleId);
+    const transition = pg.begin(async (tx) => {
+      await tx`select * from categorization_mailbox where mailbox_id = ${googleId} for update`;
+      await tx`update categorization_mailbox set version = 2, categories = ${JSON.stringify(definitions)}::jsonb where mailbox_id = ${googleId}`;
+      updated.resolve();
+      await release.promise;
+    });
+    await updated.promise;
+    const correction = app.request(`/v1/mailboxes/${googleId}/messages/m1/category`, {
+      method: "PUT", headers: { ...headers(), "content-type": "application/json" },
+      body: '{"category":"primary","version":1}',
+    });
+    release.resolve();
+    await transition;
+    expect((await correction).status).toBe(409);
+    expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toEqual([]);
+  } finally {
+    release.resolve();
+    await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
+  }
+});
+
+for (const outcome of ["success", "failure"] as const) {
+  test(`taxonomy apply prevents old in-flight ${outcome} from committing`, async () => {
+    const started = deferred<void>();
+    const result = deferred<void>();
+    const custom = [{ id: "work", name: "Work", description: "Work mail" }, { id: "home", name: "Home", description: "Personal mail" }];
+    try {
+      await beginCategorization(googleId);
+      await enqueue(googleId, [{ id: "m1", sender: "S", subject: "S", preview: "P" }]);
+      const work = runCategorizationOnce("test", async () => {
+        started.resolve();
+        await result.promise;
+        if (outcome === "failure") throw new Error("failed");
+        return "primary";
+      });
+      await started.promise;
+      const applied = await app.request(`/v1/mailboxes/${googleId}/categorization/apply`, {
+        method: "POST", headers: { ...headers(), "content-type": "application/json" },
+        body: JSON.stringify({ prompt: "Group mail", categories: custom, version: 1 }),
+      });
+      expect(applied.status).toBe(200);
+      result.resolve();
+      await work;
+      const [job] = await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId));
+      expect(job).toMatchObject({ version: 2, category: null, attempts: 0 });
+      let seen: unknown;
+      await runCategorizationOnce("test", async (_summary, _model, taxonomy) => { seen = taxonomy; return "work"; });
+      expect(seen).toEqual(custom);
+      expect(await categoryResults(googleId, ["m1"])).toEqual(new Map([["m1", "work"]]));
+    } finally {
+      result.resolve();
+      await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
+    }
+  });
+}
 
 for (const outcome of ["success", "failure"] as const) {
   test(`manual correction wins over an in-flight worker ${outcome}`, async () => {
@@ -136,7 +351,7 @@ for (const outcome of ["success", "failure"] as const) {
       });
       await started.promise;
       const response = await app.request(`/v1/mailboxes/${googleId}/messages/race-manual/category`, {
-        method: "PUT", headers: { ...headers(), "content-type": "application/json" }, body: '{"category":"updates"}',
+        method: "PUT", headers: { ...headers(), "content-type": "application/json" }, body: '{"category":"updates","version":1}',
       });
       expect(response.status).toBe(200);
       result.resolve("primary");

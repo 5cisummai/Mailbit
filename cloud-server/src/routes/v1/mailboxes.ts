@@ -7,8 +7,8 @@ import { accountReference, diagnostic, errorKind } from "../../lib/diagnostics";
 import { MailError, validId, ownedMailbox, providerToken, loadMessage, listMessages, listLabels, changeMessage, sendMessage, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
-import { beginCategorization, categorizationStatus, categoryResults, enqueue, isCategorizationGenerationCurrent, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
-import { categories, type Category, type Summary } from "../../services/categorization";
+import { applyTaxonomy, beginCategorization, categorizationApplySnapshot, categorizationStatus, categorySnapshot, enqueue, isCategorizationGenerationCurrent, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
+import { proposeCategories, validCategories, validPrompt, type Summary } from "../../services/categorization";
 import { sessionMiddleware } from "../../middleware/session";
 import type { AppEnv } from "../../types/context";
 
@@ -36,22 +36,74 @@ mailboxes.get("/:mailboxId/categorization", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   return c.json(await categorizationStatus(row.id));
 });
+const categorizationBodyLimit = bodyLimit({
+  maxSize: 16_384, onError: (c) => c.json({ message: "Payload too large." }, 413),
+});
+
+async function recentInbox(row: Mailbox, headers: Headers, limit: number, generation?: string) {
+  const token = await providerToken(row, headers);
+  const summaries: Summary[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < Math.ceil(limit / 50); page++) {
+    if (generation && !(await isCategorizationGenerationCurrent(row.id, generation))) break;
+    const result = await listMessages(row, token, Math.min(50, limit - summaries.length), cursor);
+    summaries.push(...result.messages);
+    if (!result.nextCursor || result.nextCursor === cursor || summaries.length >= limit) break;
+    cursor = result.nextCursor;
+  }
+  return summaries.slice(0, limit);
+}
+
+mailboxes.post("/:mailboxId/categorization/propose", categorizationBodyLimit, async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  if (c.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
+    return c.json({ message: "Expected application/json." }, 415);
+  }
+  const body: unknown = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).join(",") !== "prompt" || !validPrompt((body as { prompt?: unknown }).prompt)) {
+    throw new MailError(400, "Provide a valid prompt.");
+  }
+  const summaries = await recentInbox(row, c.req.raw.headers, 30);
+  try {
+    return c.json(await proposeCategories((body as { prompt: string }).prompt, summaries));
+  } catch {
+    return c.json({ message: "Could not generate a private category proposal." }, 502);
+  }
+});
+
+mailboxes.post("/:mailboxId/categorization/apply", categorizationBodyLimit, async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  if (c.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
+    return c.json({ message: "Expected application/json." }, 415);
+  }
+  const body: unknown = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).sort().join(",") !== "categories,prompt,version") {
+    throw new MailError(400, "Provide a prompt, categories, and version.");
+  }
+  const input = body as { prompt: unknown; categories: unknown; version: unknown };
+  if (!validPrompt(input.prompt) || !validCategories(input.categories) ||
+      typeof input.version !== "number" || !Number.isInteger(input.version) || input.version < 1 || input.version >= 2147483647) {
+    throw new MailError(400, "Provide a valid prompt, categories, and version.");
+  }
+  const snapshot = await categorizationApplySnapshot(row.id);
+  if (snapshot.version !== input.version) {
+    return c.json({ message: "Taxonomy version conflict." }, 409);
+  }
+  const summaries = await recentInbox(row, c.req.raw.headers, 200);
+  if (!(await applyTaxonomy(row.id, input.prompt, input.categories, input.version, snapshot.revision, summaries))) {
+    return c.json({ message: "Categorization state changed." }, 409);
+  }
+  return c.json(await categorizationStatus(row.id));
+});
 mailboxes.post("/:mailboxId/categorization", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   const generation = await beginCategorization(row.id);
   if (!generation) return c.json(await categorizationStatus(row.id), 202);
   try {
-    const token = await providerToken(row, c.req.raw.headers);
-    const summaries: Summary[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < 4; page++) {
-      if (!(await isCategorizationGenerationCurrent(row.id, generation))) break;
-      const result = await listMessages(row, token, 50, cursor);
-      summaries.push(...result.messages);
-      if (!result.nextCursor || result.nextCursor === cursor) break;
-      cursor = result.nextCursor;
-    }
-    await enqueue(row.id, summaries.slice(0, 200), generation);
+    const summaries = await recentInbox(row, c.req.raw.headers, 200, generation);
+    await enqueue(row.id, summaries, generation);
   } catch (error) {
     await stopCategorization(row.id, generation);
     throw error;
@@ -73,17 +125,17 @@ mailboxes.get("/:mailboxId/messages", async (c) => {
   const folder = parseMailFolder(c.req.query("folder"));
   const page = await listMessages(row, token, requested, cursor, folder);
   try {
-    const [categories] = await Promise.all([
-      categoryResults(row.id, page.messages.map((message: Summary) => message.id)),
+    const [snapshot] = await Promise.all([
+      categorySnapshot(row.id, page.messages.map((message: Summary) => message.id)),
       folder === "inbox" ? enqueue(row.id, page.messages) : Promise.resolve(),
     ]);
-    return c.json({ ...page, messages: page.messages.map((message: Summary) => {
-      const category = categories.get(message.id);
+    return c.json({ ...page, taxonomy: snapshot.taxonomy, messages: page.messages.map((message: Summary) => {
+      const category = snapshot.results.get(message.id);
       return category ? { ...message, category } : message;
     }) });
   } catch {
     console.error("Could not load inbox categories");
-    return c.json(page);
+    return c.json({ ...page, taxonomy: null });
   }
 });
 mailboxes.get("/:mailboxId/messages/:messageId", async (c) => {
@@ -91,11 +143,12 @@ mailboxes.get("/:mailboxId/messages/:messageId", async (c) => {
   const token = await providerToken(row, c.req.raw.headers);
   const message = await loadMessage(row, token, c.req.param("messageId"), true);
   try {
-    const category = (await categoryResults(row.id, [message.id])).get(message.id);
-    return c.json({ message: category ? { ...message, category } : message });
+    const snapshot = await categorySnapshot(row.id, [message.id]);
+    const category = snapshot.results.get(message.id);
+    return c.json({ taxonomy: snapshot.taxonomy, message: category ? { ...message, category } : message });
   } catch {
     console.error("Could not load message category");
-    return c.json({ message });
+    return c.json({ message, taxonomy: null });
   }
 });
 mailboxes.put("/:mailboxId/messages/:messageId/category", bodyLimit({
@@ -109,14 +162,18 @@ mailboxes.put("/:mailboxId/messages/:messageId/category", bodyLimit({
   }
   const body: unknown = await c.req.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body) ||
-      Object.keys(body).length !== 1 || !Object.hasOwn(body, "category") ||
+      Object.keys(body).sort().join(",") !== "category,version" ||
       typeof (body as { category?: unknown }).category !== "string" ||
-      !Object.hasOwn(categories, (body as { category: string }).category)) {
-    throw new MailError(400, "Provide a supported category.");
+      typeof (body as { version?: unknown }).version !== "number" ||
+      !Number.isInteger((body as { version: number }).version) ||
+      (body as { version: number }).version < 1 || (body as { version: number }).version > 2147483647) {
+    throw new MailError(400, "Provide a category and taxonomy version.");
   }
-  const category = (body as { category: Category }).category;
-  await setManualCategory(row.id, id, category);
-  return c.json({ category });
+  const { category, version } = body as { category: string; version: number };
+  const result = await setManualCategory(row.id, id, category, version);
+  if (result === "conflict") return c.json({ message: "Taxonomy version conflict." }, 409);
+  if (result === "invalid") throw new MailError(400, "Provide a supported category.");
+  return c.json({ category, version });
 });
 mailboxes.get("/:mailboxId/messages/:messageId/sender-photo", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
@@ -137,15 +194,15 @@ mailboxes.post("/:mailboxId/messages/batch-get", async (c) => {
   const token = await providerToken(row, c.req.raw.headers);
   const results = await Promise.all(body.ids.map(async (id: string) => { try { return { id, message: await loadMessage(row, token, id, true) }; } catch { return { id, error: "Could not load message." }; } }));
   try {
-    const categories = await categoryResults(row.id, body.ids);
-    return c.json({ results: results.map((result) => {
-      const category = categories.get(result.id);
+    const snapshot = await categorySnapshot(row.id, body.ids);
+    return c.json({ taxonomy: snapshot.taxonomy, results: results.map((result) => {
+      const category = snapshot.results.get(result.id);
       return result.message && category ? { ...result, message: { ...result.message, category } } : result;
     }) });
   } catch {
     console.error("Could not load message categories");
   }
-  return c.json({ results });
+  return c.json({ results, taxonomy: null });
 });
 mailboxes.get("/:mailboxId/labels", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
