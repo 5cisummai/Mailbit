@@ -1,12 +1,39 @@
 import { expect, test } from "bun:test";
-import { categorizationRequest, categoryDefinitions } from "../src/lib/settings/categorization.ts";
+import { applyCategories, categorizationRequest, categoryDefinitions, proposeCategories, proposalError } from "../src/lib/settings/categorization.ts";
 import { messageCategoryLabel } from "../src/lib/components/mail/types.ts";
 
 test("category preview matches the four inbox categories", () => {
   expect(categoryDefinitions.map(({ name }) => name)).toEqual(
-    ["primary", "updates", "promotions", "newsletters"].map(messageCategoryLabel),
+    ["primary", "updates", "promotions", "newsletters"].map((category) => messageCategoryLabel(category)),
   );
   expect(categoryDefinitions.every(({ description }) => description.length > 0)).toBe(true);
+});
+
+test("proposal and apply send the mailbox-scoped contract", async () => {
+  const calls = [];
+  const proposal = { prompt: "Organize my work", categories: [
+    { id: "clients", name: "Clients", description: "Customer correspondence" },
+    { id: "team", name: "Team", description: "Team correspondence" },
+  ] };
+  const request = async (path, options) => { calls.push({ path, ...options }); return proposal; };
+  const signal = new AbortController().signal;
+  expect(await proposeCategories(request, "a/b", proposal.prompt, signal)).toEqual(proposal);
+  await applyCategories(request, "a/b", proposal, 4, signal);
+  expect(calls).toEqual([
+    { path: "/v1/mailboxes/a%2Fb/categorization/propose", method: "POST", body: JSON.stringify({ prompt: proposal.prompt }), signal },
+    { path: "/v1/mailboxes/a%2Fb/categorization/apply", method: "POST", body: JSON.stringify({ ...proposal, version: 4 }), signal },
+  ]);
+});
+
+test("validates edited previews and reserved category ids", () => {
+  const category = { id: "clients", name: "Clients", description: "Customer mail" };
+  const other = { id: "team", name: "Team", description: "Team mail" };
+  const valid = { prompt: "Organize", categories: [category, other] };
+  expect(proposalError(valid)).toBe("");
+  expect(proposalError({ ...valid, categories: [category] })).toContain("2 to 8");
+  expect(proposalError({ ...valid, categories: [category, { ...other, id: "uncategorized" }] })).toContain("reserved");
+  expect(proposalError({ ...valid, categories: [category, { ...other, name: " clients " }] })).toContain("unique");
+  expect(proposalError({ ...valid, categories: [category, { ...other, description: " " }] })).toContain("description");
 });
 
 test("categorization actions use the mailbox endpoint and preserve its response", async () => {

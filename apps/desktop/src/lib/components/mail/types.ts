@@ -1,3 +1,5 @@
+import { categoryDefinitions, type CategoryDefinition } from "../../settings/categorization";
+
 export const sampleLabels = {
   Design: "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
   Projects: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200",
@@ -8,14 +10,8 @@ export const sampleLabels = {
 
 export type MessageLabel = keyof typeof sampleLabels;
 
-export function messageCategoryLabel(category?: string) {
-  switch (category) {
-    case "primary": return "Primary";
-    case "updates": return "Updates";
-    case "promotions": return "Promotions";
-    case "newsletters": return "Newsletters";
-    default: return undefined;
-  }
+export function messageCategoryLabel(category?: string, categories: CategoryDefinition[] = categoryDefinitions) {
+  return categories.find((item) => item.id === category && item.id !== "uncategorized")?.name;
 }
 
 export type Message = {
@@ -52,21 +48,19 @@ export type MessageAction =
 export type MessageEntry = { message: Message; index: number };
 export type MessageGroup = { name: string; entries: MessageEntry[] };
 
-export function groupEntriesByCategory(entries: MessageEntry[]): MessageGroup[] {
-  const categories = {
-    Primary: [],
-    Updates: [],
-    Promotions: [],
-    Newsletters: [],
-    "No label": [],
-  } satisfies Record<NonNullable<ReturnType<typeof messageCategoryLabel>> | "No label", MessageEntry[]>;
-  const groups: Record<keyof typeof categories, MessageEntry[]> = categories;
+export function groupEntriesByCategory(entries: MessageEntry[], categories: CategoryDefinition[] = categoryDefinitions): MessageGroup[] {
+  const groups = categories.filter((category) => category.id !== "uncategorized").map((category) => ({
+    id: category.id, name: category.name, entries: [] as MessageEntry[],
+  }));
+  const byId = new Map(groups.map((group) => [group.id, group]));
+  const unlabelled: MessageEntry[] = [];
   for (const entry of entries) {
-    groups[messageCategoryLabel(entry.message.category) ?? "No label"].push(entry);
+    const group = entry.message.category ? byId.get(entry.message.category) : undefined;
+    (group?.entries ?? unlabelled).push(entry);
   }
-  return Object.entries(groups)
-    .filter(([, entries]) => entries.length > 0)
-    .map(([name, entries]) => ({ name, entries }));
+  return [...groups, { id: "uncategorized", name: "No label", entries: unlabelled }]
+    .filter((group) => group.entries.length > 0)
+    .map(({ name, entries }) => ({ name, entries }));
 }
 
 export function hasAttachments(message: Message) {

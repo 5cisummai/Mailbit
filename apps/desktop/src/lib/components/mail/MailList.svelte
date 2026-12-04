@@ -9,6 +9,7 @@
   import { ChevronRight, Paperclip } from "@lucide/svelte";
   import { navigateRows } from "./mail-list-keyboard";
   import { senderColorClass } from "./sender-colors";
+  import { categoryDefinitions, type CategoryDefinition } from "$lib/settings/categorization";
   import {
     formatReceived,
     hasAttachments,
@@ -19,12 +20,12 @@
     type MessageGroup,
   } from "./types";
 
-  const categoryBadgeClasses = {
-    Primary: "bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-200",
-    Updates: "bg-teal-50 text-teal-800 dark:bg-teal-950 dark:text-teal-200",
-    Promotions: "bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
-    Newsletters: "bg-violet-50 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
-  } satisfies Record<NonNullable<ReturnType<typeof messageCategoryLabel>>, string>;
+  const categoryBadgeClasses = [
+    "bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-200",
+    "bg-teal-50 text-teal-800 dark:bg-teal-950 dark:text-teal-200",
+    "bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
+    "bg-violet-50 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
+  ];
 
   let {
     grouping,
@@ -32,6 +33,7 @@
     visibleGroups,
     showCategorySubgroups,
     categoryGroups,
+    categories = categoryDefinitions,
     isGroupOpen,
     ongroupopenchange,
     visibleFields,
@@ -54,6 +56,7 @@
     visibleGroups: MessageGroup[];
     showCategorySubgroups: boolean;
     categoryGroups: (MessageGroup & { key: string; categories: (MessageGroup & { key: string })[] })[];
+    categories?: CategoryDefinition[];
     isGroupOpen: (key: string) => boolean;
     ongroupopenchange: (key: string, open: boolean) => void;
     visibleFields: string[];
@@ -144,7 +147,7 @@
     </span>
   {/if}
   {#if uiSettings.mailListLabels.checked && categoryLabel}
-    <Badge class={["border-0", categoryBadgeClasses[categoryLabel]]}>{categoryLabel}</Badge>
+    <Badge class={["border-0", categoryBadgeClasses[Math.max(0, categories.findIndex((category) => category.id === message.category)) % categoryBadgeClasses.length]]}>{categoryLabel}</Badge>
   {/if}
   {#if uiSettings.mailListLabels.checked && message.label}
     <Badge variant="secondary" class={sampleLabels[message.label]}>{message.label}</Badge>
@@ -155,7 +158,7 @@
   {@const comfortable = uiSettings.mailListDensity === "comfortable"}
   <ul aria-label={label} class="py-1">
     {#each items as { message, index } (message.id)}
-      {@const categoryLabel = messageCategoryLabel(message.category)}
+      {@const categoryLabel = messageCategoryLabel(message.category, categories)}
       {@const preview = message.preview?.trim() ?? ""}
       <li id={`message-${index}`} class={[
         "group flex rounded-md px-3 text-sm hover:bg-muted/70",

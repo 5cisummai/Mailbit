@@ -11,9 +11,13 @@
   import { readingSettings } from "$lib/settings/reading.svelte";
   import { onMount, tick } from "svelte";
   import { ApiError, hasSession, request, signOut } from "$lib/api";
+  import type { Taxonomy } from "$lib/settings/categorization";
   import MailList from "./MailList.svelte";
   import MailViewer from "./MailViewer.svelte";
+  import AiFilterDialog from "./AiFilterDialog.svelte";
   import { createCategoryCorrections, type MessageCategory } from "./category-corrections";
+  import { refreshCategoryBatches } from "./category-refresh";
+  import { acceptCategorySnapshot, clearMessageCategories, initialCategorySnapshot, rejectStaleTaxonomy } from "./category-snapshot";
   import { createReadTracker } from "./read-tracker";
   import { mailFolderRoutes, mailFolders, type MailFolderId } from "./folders";
   import {
@@ -30,13 +34,13 @@
   import * as Resizable from "$lib/components/ui/resizable";
   import * as Sidebar from "$lib/components/ui/sidebar";
   import { desktopSidebarContentClass, desktopSidebarLabelClass, desktopSidebarRowClass, desktopSidebarWidth } from "$lib/components/ui/sidebar/desktop-sidebar";
-  import { Inbox, Send, FileText, Archive, Search, Mail, SquarePen, Star, Trash2, Navigation, Clock, CircleAlert, Settings, ChevronLeft, ChevronRight, ChevronsUpDown, LogOut, ListFilter, Ellipsis, SlidersHorizontal, MailOpen, List, Layers, ArrowDownWideNarrow, ArrowUpNarrowWide, UserRound, Type, RotateCcw, RefreshCw, Columns2, PanelTop, Paperclip, ArrowLeft } from "@lucide/svelte";
+  import { Inbox, Send, FileText, Archive, Search, Mail, SquarePen, Star, Trash2, Navigation, Clock, CircleAlert, Settings, ChevronLeft, ChevronRight, ChevronsUpDown, LogOut, ListFilter, Ellipsis, SlidersHorizontal, MailOpen, List, Layers, ArrowDownWideNarrow, ArrowUpNarrowWide, UserRound, Type, RotateCcw, RefreshCw, Columns2, PanelTop, Paperclip, ArrowLeft, Sparkles } from "@lucide/svelte";
 
   let { folder }: { folder: MailFolderId } = $props();
   const currentFolder = $derived(mailFolders[folder]);
   const folderLabel = $derived(currentFolder.label);
 
-  type Mailbox = { id: string; provider: "google" | "microsoft"; connected: boolean; canModify?: boolean };
+  type Mailbox = { id: string; provider: "google" | "microsoft"; connected: boolean; canModify?: boolean; email?: string | null };
   type ApiMessage = Omit<Message, "receivedAt"> & { receivedAt: string };
   type SessionUser = { name: string; email: string; image?: string | null };
   let user = $state<SessionUser | null>(null);
@@ -55,12 +59,96 @@
   let actionPending = $state(false);
   let categoryPending = $state(false);
   let categoryErrors = $state<Record<string, string>>({});
+  let categorySnapshot = $state(initialCategorySnapshot());
+  let taxonomyError = $state("");
+  let categoryRefreshError = $state("");
+  const activeCategories = $derived(categorySnapshot.taxonomy?.categories ?? []);
   let mounted = false;
   let loadedMore = false;
   let refreshPending = false;
+  let categoryRefreshController: AbortController | null = null;
   const readTracker = createReadTracker();
   const categoryCorrections = createCategoryCorrections(request);
-  const canModify = $derived(Boolean(mailboxes.find((mailbox) => mailbox.id === selectedMailbox)?.canModify));
+  const selectedMailboxDetails = $derived(mailboxes.find((mailbox) => mailbox.id === selectedMailbox));
+  const canModify = $derived(Boolean(selectedMailboxDetails?.canModify));
+  let aiFilterMailbox = $state<{ id: string; label: string } | null>(null);
+
+  $effect(() => {
+    if (aiFilterMailbox && aiFilterMailbox.id !== selectedMailbox) aiFilterMailbox = null;
+  });
+
+  function categoriesChanged(mailboxId: string, version: number, confirmed: boolean) {
+    if (!mounted || selectedMailbox !== mailboxId) return;
+    if (version >= categorySnapshot.minimumVersion) {
+      categoryRefreshController?.abort();
+      categorySnapshot = confirmed
+        ? rejectStaleTaxonomy(categorySnapshot, version)
+        : { ...categorySnapshot, taxonomy: null, revision: categorySnapshot.revision + 1 };
+      messages = clearMessageCategories(messages);
+      taxonomyError = "Refreshing mailbox categories.";
+    }
+    if (loading) refreshPending = true;
+    else void loadMessages(undefined, true);
+  }
+
+  function applyCategorySnapshot(taxonomy: Taxonomy | null, revision: number, cancelRefresh = true) {
+    const result = acceptCategorySnapshot(categorySnapshot, taxonomy, revision);
+    if (result.changed) {
+      if (cancelRefresh) categoryRefreshController?.abort();
+      messages = clearMessageCategories(messages);
+    }
+    categorySnapshot = result.state;
+    if (result.status === "unavailable") {
+      taxonomyError = "Could not load mailbox categories. Refresh to try again.";
+    } else if (result.status === "accepted") {
+      taxonomyError = "";
+    }
+    return result;
+  }
+
+  function refreshMissingCategories(excludedIds: string[] = []) {
+    categoryRefreshController?.abort();
+    categoryRefreshController = null;
+    if (!mounted || !selectedMailbox || !categorySnapshot.taxonomy) return;
+    const excluded = new Set(excludedIds);
+    const ids = messages.filter((message) => message.category == null && !excluded.has(message.id)).map((message) => message.id);
+    if (!ids.length) {
+      categoryRefreshError = "";
+      return;
+    }
+    const controller = new AbortController();
+    categoryRefreshController = controller;
+    const mailboxId = selectedMailbox;
+    const activeFolder = folder;
+    categoryRefreshError = "";
+    void refreshCategoryBatches(request, mailboxId, ids, controller.signal,
+      () => ({ taxonomy: categorySnapshot.revision, correction: categoryCorrections.snapshot() }),
+      (batch, batchIds, token) => {
+        if (!mounted || selectedMailbox !== mailboxId || folder !== activeFolder) return "stop";
+        const snapshot = applyCategorySnapshot(batch.taxonomy, token.taxonomy, false);
+        if (snapshot.status !== "accepted") return "stop";
+        const entries = new Map(batch.results.filter((entry) => batchIds.includes(entry.id) && entry.message?.id === entry.id)
+          .map((entry) => [entry.id, entry.message!]));
+        messages = messages.map((message) => {
+          const entry = entries.get(message.id);
+          if (!entry) return message;
+          const merged = categoryCorrections.merge(mailboxId, { id: message.id, category: entry.category },
+            token.correction, categorySnapshot.taxonomy!.version);
+          return { ...message, category: merged.category };
+        });
+        return snapshot.changed ? "restart" : "continue";
+      },
+    ).then(({ failed, action }) => {
+      if (controller.signal.aborted || categoryRefreshController !== controller || !mounted) return;
+      categoryRefreshController = null;
+      if (action === "restart") refreshMissingCategories();
+      else if (failed) categoryRefreshError = "Some message categories could not be refreshed. They will be retried on the next refresh.";
+    }).catch(() => {
+      if (controller.signal.aborted || categoryRefreshController !== controller || !mounted) return;
+      categoryRefreshController = null;
+      categoryRefreshError = "Some message categories could not be refreshed. They will be retried on the next refresh.";
+    });
+  }
 
   async function loadMessages(cursor?: string, manual = false) {
     if (!mounted || !selectedMailbox || loading || (cursor && cursor !== nextCursor)) return;
@@ -71,24 +159,34 @@
     if (!cursor && !messages.length) mailboxStatus = "Loading messages…";
     const mailboxId = selectedMailbox;
     const readSnapshot = readTracker.snapshot();
-    const categorySnapshot = categoryCorrections.snapshot();
+    const correctionRevision = categoryCorrections.snapshot();
+    const taxonomyRevision = categorySnapshot.revision;
     try {
       const params = new URLSearchParams({ limit: "30", folder: activeFolder });
       if (cursor) params.set("cursor", cursor);
-      const result = await request<{ messages: ApiMessage[]; nextCursor: string | null }>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages?${params}`);
+      const result = await request<{ messages: ApiMessage[]; nextCursor: string | null; taxonomy: Taxonomy | null }>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages?${params}`);
       if (!mounted || selectedMailbox !== mailboxId || folder !== activeFolder) return;
       if (cursor && result.nextCursor === cursor) throw new Error("Could not advance to the next page.");
-      const loaded = result.messages.map((message) => categoryCorrections.merge(mailboxId, {
-        ...message,
-        unread: readTracker.wasReadSince(mailboxId, message.id, readSnapshot) ? false : message.unread,
-        receivedAt: new Date(message.receivedAt),
-      }, categorySnapshot));
+      const snapshot = applyCategorySnapshot(result.taxonomy, taxonomyRevision);
+      const snapshotStatus = snapshot.status;
+      const loaded = result.messages.map((message) => {
+        const summary = {
+          ...message,
+          category: snapshotStatus === "accepted" ? message.category : undefined,
+          unread: readTracker.wasReadSince(mailboxId, message.id, readSnapshot) ? false : message.unread,
+          receivedAt: new Date(message.receivedAt),
+        };
+        return snapshotStatus === "accepted"
+          ? categoryCorrections.merge(mailboxId, summary, correctionRevision, categorySnapshot.taxonomy!.version)
+          : summary;
+      });
       const existing = new Map(messages.map((message) => [message.id, message]));
       const incoming = new Map(loaded.map((message) => [message.id, message]));
       function mergeSummary(previous: Message, summary: Message): Message {
         return {
           ...previous,
           ...summary,
+          category: snapshotStatus === "stale" ? previous.category : summary.category,
           senderEmail: summary.senderEmail ?? previous.senderEmail,
           body: summary.body ?? previous.body,
           html: summary.html ?? previous.html,
@@ -99,7 +197,10 @@
         };
       }
       if (cursor) {
-        messages = [...messages, ...[...incoming.values()].filter((message) => !existing.has(message.id))];
+        messages = [
+          ...messages.map((message) => incoming.has(message.id) ? mergeSummary(message, incoming.get(message.id)!) : message),
+          ...[...incoming.values()].filter((message) => !existing.has(message.id)),
+        ];
         loadedMore = true;
       } else if (!loadedMore && result.nextCursor === null) {
         messages = [...incoming.values()].map((summary) => {
@@ -129,6 +230,11 @@
         nextCursor = result.nextCursor;
       }
       mailboxStatus = messages.length ? "" : mailFolders[activeFolder].emptyStatus;
+      if (snapshotStatus === "accepted" && (snapshot.changed || !cursor)) {
+        refreshMissingCategories(result.messages.map((message) => message.id));
+      } else if (snapshotStatus === "stale" && categorySnapshot.taxonomy) {
+        refreshMissingCategories();
+      }
       if (manual) refreshStatus = `${mailFolders[activeFolder].label} refreshed.`;
     } catch (error) {
       if (!mounted || selectedMailbox !== mailboxId || folder !== activeFolder) return;
@@ -183,6 +289,7 @@
 
     return () => {
       mounted = false;
+      categoryRefreshController?.abort();
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
@@ -320,9 +427,10 @@
       .map((group) => ({
         ...group,
         key: groupKey(group.name),
-        categories: groupEntriesByCategory(group.entries).map((category) => ({
+        categories: groupEntriesByCategory(group.entries, activeCategories).map((category) => ({
           ...category,
-          key: groupKey(group.name, category.name),
+          key: groupKey(group.name, activeCategories.some((item) => item.id === category.entries[0]?.message.category && item.id !== "uncategorized")
+            ? category.entries[0].message.category : "uncategorized"),
         })),
       }))
     : []);
@@ -470,15 +578,28 @@
   async function setMessageCategory(category: MessageCategory) {
     const mailboxId = selectedMailbox;
     const messageId = focusedMessage;
-    if (!mailboxId || !messageId || categoryPending) return;
+    const version = categorySnapshot.taxonomy?.version;
+    if (!mailboxId || !messageId || categoryPending || version === undefined || taxonomyError) return;
     const key = JSON.stringify([mailboxId, messageId]);
     categoryPending = true;
     delete categoryErrors[key];
     try {
-      const savedCategory = await categoryCorrections.save(mailboxId, messageId, category);
-      if (mounted && selectedMailbox === mailboxId) updateMessage(messageId, { category: savedCategory });
+      const savedCategory = await categoryCorrections.save(mailboxId, messageId, category, version);
+      if (mounted && selectedMailbox === mailboxId && categorySnapshot.taxonomy?.version === version) updateMessage(messageId, { category: savedCategory });
     } catch (error) {
-      if (mounted) categoryErrors[key] = error instanceof Error ? error.message : "Could not update category.";
+      if (mounted && selectedMailbox === mailboxId && error instanceof ApiError && error.status === 409) {
+        if (version >= categorySnapshot.minimumVersion) {
+          categoryRefreshController?.abort();
+          categorySnapshot = rejectStaleTaxonomy(categorySnapshot, version);
+          messages = clearMessageCategories(messages);
+          taxonomyError = "Categories changed. Refreshing mailbox categories.";
+        }
+        categoryErrors[key] = "Categories changed. Refreshing; choose a category again.";
+        if (loading) refreshPending = true;
+        else void loadMessages(undefined, true);
+      } else if (mounted) {
+        categoryErrors[key] = error instanceof Error ? error.message : "Could not update category.";
+      }
     } finally {
       categoryPending = false;
     }
@@ -582,16 +703,25 @@
     const requestId = ++readerRequest;
     if (selected && selectedMailbox) {
       const mailboxId = selectedMailbox;
+      const correctionRevision = categoryCorrections.snapshot();
+      const taxonomyRevision = categorySnapshot.revision;
       bodyLoading = true;
       readerStatus = "";
       readStatus = "";
       try {
-        const result = await request<{ message: ApiMessage }>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/${encodeURIComponent(selected.id)}`);
+        const result = await request<{ message: ApiMessage; taxonomy: Taxonomy | null }>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/${encodeURIComponent(selected.id)}`);
         const currentIndex = messages.findIndex((message) => message.id === selected.id);
         if (mounted && selectedMailbox === mailboxId && currentIndex !== -1) {
+          const snapshot = applyCategorySnapshot(result.taxonomy, taxonomyRevision);
+          const snapshotStatus = snapshot.status;
           const current = messages[currentIndex];
+          const category = snapshotStatus === "accepted"
+            ? categoryCorrections.merge(mailboxId, { id: selected.id, category: result.message.category },
+              correctionRevision, categorySnapshot.taxonomy!.version).category
+            : snapshotStatus === "stale" ? current.category : undefined;
           messages[currentIndex] = {
             ...current,
+            category,
             senderEmail: result.message.senderEmail ?? current.senderEmail,
             body: result.message.body ?? current.body,
             html: result.message.html ?? current.html,
@@ -600,6 +730,8 @@
             replyTo: result.message.replyTo ?? current.replyTo,
             attachments: result.message.attachments ?? current.attachments,
           };
+          if (snapshotStatus === "accepted" && snapshot.changed) refreshMissingCategories([selected.id]);
+          else if (snapshotStatus === "stale" && categorySnapshot.taxonomy) refreshMissingCategories();
         }
         if (mounted && requestId === readerRequest && focusedMessage === selected.id && selectedMailbox === mailboxId) {
           bodyLoading = false;
@@ -709,6 +841,12 @@
     </div>
     {#if isMailView}
       <span role="status" class="sr-only">{refreshStatus}</span>
+      {#if taxonomyError}
+        <span role="status" class="max-w-36 truncate text-xs text-destructive" title={taxonomyError}>Categories unavailable</span>
+      {/if}
+      {#if categoryRefreshError}
+        <span role="status" class="max-w-36 truncate text-xs text-destructive" title={categoryRefreshError}>{categoryRefreshError}</span>
+      {/if}
       {#if refreshStatus.startsWith("Could not refresh")}
         <span class="max-w-36 truncate text-xs text-destructive" aria-hidden="true" title={refreshStatus}>Refresh failed</span>
       {/if}
@@ -737,7 +875,7 @@
         </DropdownMenu.Content>
       </DropdownMenu.Root>
       <DropdownMenu.Root>
-        <DropdownMenu.Trigger class={buttonVariants({ variant: "ghost", size: "icon-sm" })} aria-label="Display options" title="Display options">
+        <DropdownMenu.Trigger id="display-options" class={buttonVariants({ variant: "ghost", size: "icon-sm" })} aria-label="Display options" title="Display options">
           <SlidersHorizontal />
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="end">
@@ -780,6 +918,12 @@
             checked={uiSettings.mailListLabels.checked}
             onCheckedChange={(checked) => uiSettings.mailListLabels.set(checked === true)}
           >Labels</DropdownMenu.CheckboxItem>
+          {#if folder === "inbox"}
+            <DropdownMenu.Separator />
+            <DropdownMenu.Item disabled={!selectedMailbox || !selectedMailboxDetails?.connected} onSelect={() => {
+              if (selectedMailboxDetails) aiFilterMailbox = { id: selectedMailboxDetails.id, label: selectedMailboxDetails.email || `${selectedMailboxDetails.provider === "google" ? "Gmail" : "Outlook"} mailbox ${selectedMailboxDetails.id}` };
+            }}><Sparkles class="text-muted-foreground" />AI filter</DropdownMenu.Item>
+          {/if}
         </DropdownMenu.Content>
       </DropdownMenu.Root>
     {/if}
@@ -808,6 +952,7 @@
     {visibleGroups}
     {showCategorySubgroups}
     {categoryGroups}
+    categories={activeCategories}
     isGroupOpen={(key) => !collapsedGroups.has(key)}
     ongroupopenchange={setGroupOpen}
     {visibleFields}
@@ -843,8 +988,9 @@
     canGoNext={activePosition >= 0 && activePosition < navigationEntries.length - 1}
     {canModify}
     {actionPending}
-    {categoryPending}
+    categoryPending={categoryPending || !!taxonomyError || !categorySnapshot.taxonomy}
     {categoryError}
+    categories={activeCategories}
     {labels}
     onprevious={() => revealMessage(navigationEntries[activePosition - 1].index)}
     onnext={() => revealMessage(navigationEntries[activePosition + 1].index)}
@@ -1019,6 +1165,15 @@
     <Button variant="ghost" size="icon-sm" aria-label="Go forward" onclick={() => history.forward()}><ChevronRight /></Button>
   </div>
 </Sidebar.Provider>
+
+{#if aiFilterMailbox}
+  {#key aiFilterMailbox.id}
+    <AiFilterDialog mailboxId={aiFilterMailbox.id} mailboxLabel={aiFilterMailbox.label} onapplied={categoriesChanged} onclose={() => {
+      aiFilterMailbox = null;
+      void tick().then(() => document.getElementById("display-options")?.focus());
+    }} />
+  {/key}
+{/if}
 
 <Command.Dialog bind:open={searchOpen} title="Search Mailbit" description="Find emails or jump to a mailbox folder.">
   <Command.Input placeholder="Search emails, senders, labels, or folders…" />

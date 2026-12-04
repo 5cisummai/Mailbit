@@ -6,36 +6,42 @@ export const messageCategories = {
   uncategorized: "Uncategorized",
 } as const;
 
-export type MessageCategory = keyof typeof messageCategories;
+export type MessageCategory = string;
 
 type Request = (path: string, options: RequestInit) => Promise<unknown>;
 
 export function createCategoryCorrections(request: Request) {
   let revision = 0;
-  const saved = new Map<string, { category: MessageCategory; revision: number }>();
+  const saved = new Map<string, { category: MessageCategory | undefined; revision: number; version: number; manual: boolean }>();
   const key = (mailboxId: string, messageId: string) => JSON.stringify([mailboxId, messageId]);
 
   return {
-    snapshot: () => revision,
-    async save(mailboxId: string, messageId: string, category: MessageCategory) {
+    snapshot: () => ++revision,
+    async save(mailboxId: string, messageId: string, category: MessageCategory, version: number) {
       const result = await request(
         `/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/${encodeURIComponent(messageId)}/category`,
-        { method: "PUT", body: JSON.stringify({ category }) },
+        { method: "PUT", body: JSON.stringify({ category, version }) },
       );
-      if (!result || typeof result !== "object" || !("category" in result) || result.category !== category) {
+      if (!result || typeof result !== "object" || !("category" in result) || result.category !== category ||
+          !("version" in result) || result.version !== version) {
         throw new Error("The server did not confirm the requested category.");
       }
-      saved.set(key(mailboxId, messageId), { category, revision: ++revision });
+      saved.set(key(mailboxId, messageId), { category, revision: ++revision, version, manual: true });
       return category;
     },
-    merge<T extends { id: string; category?: string }>(mailboxId: string, message: T, snapshot: number): T {
+    merge<T extends { id: string; category?: string }>(mailboxId: string, message: T, snapshot: number, version?: number): T {
       const messageKey = key(mailboxId, message.id);
       const correction = saved.get(messageKey);
-      if (!correction) return message;
-      if (correction.revision > snapshot || message.category == null) {
+      if (version === undefined) return message;
+      if (!correction || correction.version < version) {
+        saved.set(messageKey, { category: message.category, revision: snapshot, version, manual: false });
+        return message;
+      }
+      if (correction.version > version) return message;
+      if (correction.revision > snapshot || (correction.manual && message.category == null)) {
         return { ...message, category: correction.category };
       }
-      saved.delete(messageKey);
+      saved.set(messageKey, { category: message.category, revision: snapshot, version, manual: false });
       return message;
     },
   };

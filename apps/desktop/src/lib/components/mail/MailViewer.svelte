@@ -9,7 +9,8 @@
   import { privacySettings } from "$lib/settings/privacy.svelte";
   import { readingSettings, readingTextScale } from "$lib/settings/reading.svelte";
   import EmailBody from "./EmailBody.svelte";
-  import { messageCategories, type MessageCategory } from "./category-corrections";
+  import { type MessageCategory } from "./category-corrections";
+  import { categoryDefinitions, uncategorizedCategory, type CategoryDefinition } from "$lib/settings/categorization";
   import { htmlToText } from "./html-to-text";
   import { senderColorClass } from "./sender-colors";
   import { formatReceived, sampleLabels, senderInitials, type MailLabel, type Message } from "./types";
@@ -30,6 +31,7 @@
     actionPending = false,
     categoryPending = false,
     categoryError = "",
+    categories = categoryDefinitions,
     labels = [],
     onprevious,
     onnext,
@@ -56,6 +58,7 @@
     actionPending?: boolean;
     categoryPending?: boolean;
     categoryError?: string;
+    categories?: CategoryDefinition[];
     labels?: MailLabel[];
     onprevious?: () => void;
     onnext?: () => void;
@@ -216,12 +219,12 @@
           <DropdownMenu.Content align="start" class="min-w-48">
             <DropdownMenu.Label>Category</DropdownMenu.Label>
             <DropdownMenu.RadioGroup value={message.category ?? ""}>
-              {#each Object.entries(messageCategories) as [category, label] (category)}
-                <DropdownMenu.RadioItem value={category} onSelect={(event) => {
+              {#each [...categories.filter((category) => category.id !== "uncategorized"), uncategorizedCategory] as category (category.id)}
+                <DropdownMenu.RadioItem value={category.id} onSelect={(event) => {
                   event.preventDefault();
                   categoryMenuOpen = false;
-                  oncategorychange?.(category as MessageCategory);
-                }}>{label}</DropdownMenu.RadioItem>
+                  oncategorychange?.(category.id);
+                }}>{category.name}</DropdownMenu.RadioItem>
               {/each}
             </DropdownMenu.RadioGroup>
           </DropdownMenu.Content>
