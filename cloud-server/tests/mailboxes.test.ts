@@ -50,6 +50,12 @@ beforeAll(async () => {
       if (init?.method && init.method !== "GET") return new Response(null, { status: 204 });
       const folder = url.pathname.match(/\/mailFolders\/([^/]+)\/messages$/)?.[1];
       const allMail = url.pathname === "/v1.0/me/messages";
+      if (folder === "inbox" && url.searchParams.get("$top") === "1") {
+        const skip = Number(url.searchParams.get("$skip"));
+        const categories = [[], ["Other"], [], ["Projects"], ["Billing"]][skip];
+        const nextLink = skip < 4 ? `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skip=${skip + 1}` : undefined;
+        return Response.json({ value: [{ id: `g-filter-${skip}`, receivedDateTime: "2025-01-01T00:00:00Z", categories }], "@odata.nextLink": nextLink });
+      }
       const starred = allMail && url.searchParams.get("$filter") === "flag/flagStatus eq 'flagged'";
       const id = folder === "sentitems" ? "g-sent" : folder === "archive" ? "g-archive" : starred ? "g-starred" : allMail ? "g-all" : "g1";
       const message = { id, subject: "Graph test", from: { emailAddress: { name: "Sender", address: "sender@example.com" } }, receivedDateTime: "2025-01-01T00:00:00Z", isRead: true, hasAttachments: true, bodyPreview: "Preview", body: { contentType: "text", content: "Graph body" }, flag: { flagStatus: starred ? "flagged" : "notFlagged" }, categories: ["Projects"] };
@@ -141,7 +147,7 @@ test("manual categories are authenticated, validated, mailbox-scoped and durable
   }
 });
 
-test("custom taxonomy applies with version concurrency and archives old overrides", async () => {
+test("custom views preserve independent corrections and serialize creation", async () => {
   const path = `/v1/mailboxes/${googleId}/categorization`;
   const custom = [{ id: "work", name: "Work", description: "Work mail" }, { id: "home", name: "Home", description: "Personal mail" }];
   const apply = (version: number, categories = custom) => app.request(`${path}/apply`, {
@@ -168,14 +174,32 @@ test("custom taxonomy applies with version concurrency and archives old override
     const put = (category: string, version = 2) => app.request(`/v1/mailboxes/${googleId}/messages/m1/category`, {
       method: "PUT", headers: { ...headers(), "content-type": "application/json" }, body: JSON.stringify({ category, version }),
     });
-    expect((await put("uncategorized", 1)).status).toBe(409);
+    expect((await put("updates", 1)).status).toBe(200);
     expect((await put("primary")).status).toBe(400);
     expect((await put("work")).status).toBe(200);
     expect(await categoryResults(googleId, ["m1"])).toEqual(new Map([["m1", "work"]]));
     const [a, b] = await Promise.all([apply(2), apply(2)]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
+    const views = await (await app.request(`${path}/views`, { headers: headers() })).json() as any;
+    expect(views.views.map((view: any) => view.version)).toEqual([1, 2, 3]);
+    for (const [version, category] of [[1, "updates"], [2, "work"]]) {
+      const detail = await (await app.request(`/v1/mailboxes/${googleId}/messages/m1?view=${version}`, { headers: headers() })).json() as any;
+      expect(detail.taxonomy.version).toBe(version);
+      expect(detail.message.category).toBe(category);
+    }
     expect(await categoryResults(googleId, ["m1"])).toEqual(new Map());
     expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toHaveLength(2);
+    const remove = (version: number) => app.request(`${path}/views/${version}`, { method: "DELETE", headers: headers() });
+    expect((await remove(1)).status).toBe(400);
+    expect((await remove(3)).status).toBe(204);
+    expect(await categoryResults(googleId, ["m1"])).toEqual(new Map([["m1", "work"]]));
+    expect((await remove(2)).status).toBe(204);
+    expect((await remove(2)).status).toBe(404);
+    expect(await categoryResults(googleId, ["m1"])).toEqual(new Map([["m1", "updates"]]));
+    expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toMatchObject([{ version: 1, category: "updates" }]);
+    expect((await apply(3)).status).toBe(200);
+    const afterDeletion = await (await app.request(`${path}/views`, { headers: headers() })).json() as any;
+    expect(afterDeletion.views.map((view: any) => view.version)).toEqual([1, 4]);
   } finally {
     await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
   }
@@ -246,6 +270,7 @@ test("message responses bind categories to the same taxonomy snapshot", async ()
     const transition = pg.begin(async (tx) => {
       await tx`select * from categorization_mailbox where mailbox_id = ${googleId} for update`;
       await tx`update categorization_mailbox set version = 2, categories = ${JSON.stringify(categories)}::jsonb, prompt = 'Group' where mailbox_id = ${googleId}`;
+      await tx`insert into categorization_view (mailbox_id, version, categories, prompt) values (${googleId}, 2, ${JSON.stringify(categories)}::jsonb, 'Group')`;
       await tx`insert into categorization_override (mailbox_id, message_id, version, category) values (${googleId}, 'm1', 2, 'work')`;
       updated.resolve();
       await release.promise;
@@ -274,7 +299,7 @@ test("message responses bind categories to the same taxonomy snapshot", async ()
   }
 });
 
-test("a stale manual correction cannot write a reused category ID", async () => {
+test("a correction stays in its original view during concurrent view creation", async () => {
   const updated = deferred<void>();
   const release = deferred<void>();
   const definitions = [{ id: "primary", name: "Different meaning", description: "New definition" }, { id: "home", name: "Home", description: "Home" }];
@@ -283,6 +308,7 @@ test("a stale manual correction cannot write a reused category ID", async () => 
     const transition = pg.begin(async (tx) => {
       await tx`select * from categorization_mailbox where mailbox_id = ${googleId} for update`;
       await tx`update categorization_mailbox set version = 2, categories = ${JSON.stringify(definitions)}::jsonb where mailbox_id = ${googleId}`;
+      await tx`insert into categorization_view (mailbox_id, version, categories, prompt) values (${googleId}, 2, ${JSON.stringify(definitions)}::jsonb, 'Group')`;
       updated.resolve();
       await release.promise;
     });
@@ -293,8 +319,9 @@ test("a stale manual correction cannot write a reused category ID", async () => 
     });
     release.resolve();
     await transition;
-    expect((await correction).status).toBe(409);
-    expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toEqual([]);
+    expect((await correction).status).toBe(200);
+    expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toMatchObject([{ version: 1, category: "primary" }]);
+    expect(await categoryResults(googleId, ["m1"])).toEqual(new Map());
   } finally {
     release.resolve();
     await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
@@ -302,7 +329,7 @@ test("a stale manual correction cannot write a reused category ID", async () => 
 });
 
 for (const outcome of ["success", "failure"] as const) {
-  test(`taxonomy apply prevents old in-flight ${outcome} from committing`, async () => {
+  test(`creating a view isolates in-flight ${outcome} to the original view`, async () => {
     const started = deferred<void>();
     const result = deferred<void>();
     const custom = [{ id: "work", name: "Work", description: "Work mail" }, { id: "home", name: "Home", description: "Personal mail" }];
@@ -323,8 +350,11 @@ for (const outcome of ["success", "failure"] as const) {
       expect(applied.status).toBe(200);
       result.resolve();
       await work;
-      const [job] = await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId));
-      expect(job).toMatchObject({ version: 2, category: null, attempts: 0 });
+      const jobs = await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId));
+      expect(jobs.find((job) => job.version === 2)).toMatchObject({ category: null, attempts: 0 });
+      expect(jobs.find((job) => job.version === 1)).toMatchObject(outcome === "success"
+        ? { category: "primary", attempts: 0 }
+        : { category: null, attempts: 1 });
       let seen: unknown;
       await runCategorizationOnce("test", async (_summary, _model, taxonomy) => { seen = taxonomy; return "work"; });
       expect(seen).toEqual(custom);
@@ -714,6 +744,30 @@ describe("mailbox API", () => {
   test("rejects invalid limits and batches", async () => {
     expect((await app.request(`/v1/mailboxes/${googleId}/messages?limit=1000`, { headers: headers() })).status).toBe(400);
     expect((await app.request(`/v1/mailboxes/${googleId}/messages/batch-get`, { method: "POST", headers: { ...headers(), "content-type": "application/json" }, body: JSON.stringify({ ids: [] }) })).status).toBe(400);
+  });
+
+  test("matches any native label across sparse provider pages without dropping the cursor", async () => {
+    const path = `/v1/mailboxes/${microsoftId}/messages?folder=inbox&limit=1&label=Projects&label=Billing`;
+    async function loadPage(cursor?: string) {
+      const response = await app.request(cursor ? `${path}&cursor=${encodeURIComponent(cursor)}` : path, { headers: headers() });
+      expect(response.status).toBe(200);
+      return await response.json() as { messages: { id: string }[]; nextCursor: string | null };
+    }
+
+    const first = await loadPage();
+    expect(first.messages).toEqual([]);
+    expect(first.nextCursor).toBeString();
+    const second = await loadPage(first.nextCursor!);
+    expect(second.messages.map(({ id }) => id)).toEqual(["g-filter-3"]);
+    expect(second.nextCursor).toBeString();
+    const third = await loadPage(second.nextCursor!);
+    expect(third.messages.map(({ id }) => id)).toEqual(["g-filter-4"]);
+    expect(third.nextCursor).toBeNull();
+
+    const gmail = await app.request(`/v1/mailboxes/${googleId}/messages?folder=all&label=Label_1`, { headers: headers() });
+    expect(gmail.status).toBe(200);
+    expect(await gmail.json()).toMatchObject({ messages: [{ id: "all1" }] });
+    expect((await app.request(`${path}&label=%0A`, { headers: headers() })).status).toBe(400);
   });
 
   test("lists messages from non-inbox folders", async () => {

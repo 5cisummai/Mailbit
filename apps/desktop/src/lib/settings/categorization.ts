@@ -1,14 +1,19 @@
 export type CategoryDefinition = { id: string; name: string; description: string };
-export type Taxonomy = { version: number; prompt: string | null; categories: CategoryDefinition[] };
-export type CategoryProposal = { prompt: string; categories: CategoryDefinition[] };
+export type Taxonomy = { version: number; prompt: string | null; name?: string | null; builtin?: boolean; categories: CategoryDefinition[] };
+export type CategoryProposal = { prompt: string; name?: string; categories: CategoryDefinition[] };
 
 export type CategorizationProgress = {
+  version?: number;
   enabled: boolean;
   completed: number;
   pending: number;
   failed: number;
   taxonomy: Taxonomy;
 };
+
+export function categoryCreationVersion(progress?: CategorizationProgress) {
+  return progress?.version ?? progress?.taxonomy.version;
+}
 
 export const categoryDefinitions: CategoryDefinition[] = [
   { id: "primary", name: "Primary", description: "Human or work correspondence" },

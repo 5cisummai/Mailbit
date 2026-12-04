@@ -4,7 +4,7 @@
   import { Button } from "$lib/components/ui/button";
   import * as Dialog from "$lib/components/ui/dialog";
   import * as Item from "$lib/components/ui/item";
-  import { applyCategories, categorizationRequest, categoryDefinitions, isValidProposal, proposeCategories, proposalError, type CategorizationProgress, type CategoryProposal } from "$lib/settings/categorization";
+  import { applyCategories, categorizationRequest, categoryCreationVersion, categoryDefinitions, isValidProposal, proposeCategories, proposalError, type CategorizationProgress, type CategoryProposal } from "$lib/settings/categorization";
 
   type Mailbox = { id: string; provider: "google" | "microsoft"; connected: boolean };
   type Row = Mailbox & {
@@ -23,7 +23,6 @@
   let loading = $state(true);
   let error = $state("");
   let stopRow = $state<Row | null>(null);
-  let applyRow = $state<Row | null>(null);
 
   function signal(timeout = 30_000) {
     return AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout)]);
@@ -86,7 +85,7 @@
 
   async function generateProposal(row: Row) {
     if (row.busy || row.review || !row.prompt.trim() || !row.progress?.taxonomy) return;
-    const version = row.progress.taxonomy.version;
+    const version = categoryCreationVersion(row.progress);
     row.busy = "generating";
     row.error = undefined;
     row.notice = undefined;
@@ -107,8 +106,7 @@
 
   async function applyProposal(row: Row) {
     if (row.busy || row.requiresRefresh || !row.review || row.reviewVersion === undefined ||
-      row.reviewVersion !== row.progress?.taxonomy?.version || proposalError(row.review)) return;
-    applyRow = null;
+      row.reviewVersion !== categoryCreationVersion(row.progress) || proposalError(row.review)) return;
     row.busy = "applying";
     row.error = undefined;
     row.notice = undefined;
@@ -117,7 +115,7 @@
       if (lifetime.signal.aborted) return;
       row.review = undefined;
       row.reviewVersion = undefined;
-      row.notice = "Categories applied. Reclassification is in progress.";
+      row.notice = "View saved. Find it in the mailbox Views menu.";
       try {
         row.progress = await categorizationRequest(request, row.id, "GET", signal());
       } catch {
@@ -243,11 +241,11 @@
                   {#if proposalError(row.review)}
                     <p class="text-sm text-destructive">{proposalError(row.review)}</p>
                   {/if}
-                  {#if row.reviewVersion !== row.progress.taxonomy.version}
+                  {#if row.reviewVersion !== categoryCreationVersion(row.progress)}
                     <p class="text-sm text-destructive">The active categories changed. Clear this preview and generate a new one.</p>
                   {/if}
                   <div class="flex flex-wrap gap-2">
-                    <Button size="sm" disabled={!!row.busy || row.requiresRefresh || !!proposalError(row.review) || row.reviewVersion !== row.progress.taxonomy.version} onclick={() => applyRow = row}>Apply categories</Button>
+                    <Button size="sm" disabled={!!row.busy || row.requiresRefresh || !!proposalError(row.review) || row.reviewVersion !== categoryCreationVersion(row.progress)} onclick={() => applyProposal(row)}>Save view</Button>
                     <Button size="sm" variant="outline" disabled={!!row.busy} onclick={() => { row.review = undefined; row.reviewVersion = undefined; }}>Clear preview</Button>
                   </div>
                 </div>
@@ -283,22 +281,6 @@
     <Dialog.Footer>
       <Button variant="outline" onclick={() => stopRow = null}>Cancel</Button>
       <Button variant="destructive" onclick={() => { if (stopRow) void stopCategorization(stopRow); }}>Stop and delete work</Button>
-    </Dialog.Footer>
-  </Dialog.Content>
-</Dialog.Root>
-
-<Dialog.Root open={applyRow !== null} onOpenChange={(open) => { if (!open) applyRow = null; }}>
-  <Dialog.Content>
-    <Dialog.Header>
-      <Dialog.Title>Apply these categories?</Dialog.Title>
-      <Dialog.Description>
-        This enables categorization, activates the new categories, and reclassifies up to 200 recent inbox messages for mailbox {applyRow?.id}.
-        Previous manual corrections are not carried forward. Your source mailbox will not be changed.
-      </Dialog.Description>
-    </Dialog.Header>
-    <Dialog.Footer>
-      <Button variant="outline" onclick={() => applyRow = null}>Cancel</Button>
-      <Button onclick={() => { if (applyRow) void applyProposal(applyRow); }}>Apply and reclassify</Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

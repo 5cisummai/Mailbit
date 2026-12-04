@@ -4,11 +4,11 @@ import { eq } from "drizzle-orm";
 import { account } from "../../db/auth-schema";
 import { db } from "../../db/client";
 import { accountReference, diagnostic, errorKind } from "../../lib/diagnostics";
-import { MailError, validId, ownedMailbox, providerToken, loadMessage, listMessages, listLabels, changeMessage, sendMessage, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
+import { MailError, validId, ownedMailbox, providerToken, loadMessage, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
-import { applyTaxonomy, beginCategorization, categorizationApplySnapshot, categorizationStatus, categorySnapshot, enqueue, isCategorizationGenerationCurrent, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
-import { proposeCategories, validCategories, validPrompt, type Summary } from "../../services/categorization";
+import { applyTaxonomy, beginCategorization, categorizationApplySnapshot, categorizationStatus, categorySnapshot, categoryViews, deleteCategoryView, enqueue, isCategorizationGenerationCurrent, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
+import { proposeCategories, titleCaseCategory, validCategories, validPrompt, validViewName, type Summary } from "../../services/categorization";
 import { sessionMiddleware } from "../../middleware/session";
 import type { AppEnv } from "../../types/context";
 
@@ -38,6 +38,28 @@ mailboxes.get("/:mailboxId/categorization", async (c) => {
 });
 const categorizationBodyLimit = bodyLimit({
   maxSize: 16_384, onError: (c) => c.json({ message: "Payload too large." }, 413),
+});
+
+mailboxes.get("/:mailboxId/categorization/views", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  return c.json({ views: await categoryViews(row.id) });
+});
+
+function parseCategoryView(value?: string) {
+  if (value === undefined) return undefined;
+  const version = Number(value);
+  if (!Number.isInteger(version) || version < 1 || version > 2147483647) {
+    throw new MailError(400, "Invalid category view.");
+  }
+  return version;
+}
+
+mailboxes.delete("/:mailboxId/categorization/views/:version", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const version = parseCategoryView(c.req.param("version"))!;
+  if (version === 1) throw new MailError(400, "The Default view cannot be deleted.");
+  if (!(await deleteCategoryView(row.id, version))) throw new MailError(404, "View not found.");
+  return c.body(null, 204);
 });
 
 async function recentInbox(row: Mailbox, headers: Headers, limit: number, generation?: string) {
@@ -79,11 +101,11 @@ mailboxes.post("/:mailboxId/categorization/apply", categorizationBodyLimit, asyn
   }
   const body: unknown = await c.req.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body) ||
-      Object.keys(body).sort().join(",") !== "categories,prompt,version") {
+      !["categories,prompt,version", "categories,name,prompt,version"].includes(Object.keys(body).sort().join(","))) {
     throw new MailError(400, "Provide a prompt, categories, and version.");
   }
-  const input = body as { prompt: unknown; categories: unknown; version: unknown };
-  if (!validPrompt(input.prompt) || !validCategories(input.categories) ||
+  const input = body as { prompt: unknown; categories: unknown; version: unknown; name?: unknown };
+  if (!validPrompt(input.prompt) || !validCategories(input.categories) || (input.name !== undefined && !validViewName(input.name)) ||
       typeof input.version !== "number" || !Number.isInteger(input.version) || input.version < 1 || input.version >= 2147483647) {
     throw new MailError(400, "Provide a valid prompt, categories, and version.");
   }
@@ -92,7 +114,7 @@ mailboxes.post("/:mailboxId/categorization/apply", categorizationBodyLimit, asyn
     return c.json({ message: "Taxonomy version conflict." }, 409);
   }
   const summaries = await recentInbox(row, c.req.raw.headers, 200);
-  if (!(await applyTaxonomy(row.id, input.prompt, input.categories, input.version, snapshot.revision, summaries))) {
+  if (!(await applyTaxonomy(row.id, input.prompt, input.categories, input.version, snapshot.revision, summaries, input.name && titleCaseCategory(input.name)))) {
     return c.json({ message: "Categorization state changed." }, 409);
   }
   return c.json(await categorizationStatus(row.id));
@@ -123,10 +145,11 @@ mailboxes.get("/:mailboxId/messages", async (c) => {
   const cursor = c.req.query("cursor");
   if (cursor && (cursor.length > 4096 || /[\x00-\x1f]/.test(cursor))) throw new MailError(400, "Invalid cursor.");
   const folder = parseMailFolder(c.req.query("folder"));
-  const page = await listMessages(row, token, requested, cursor, folder);
+  const view = parseCategoryView(c.req.query("view"));
+  const page = await listLabeledMessages(row, token, requested, cursor, folder, c.req.queries("label") ?? []);
   try {
     const [snapshot] = await Promise.all([
-      categorySnapshot(row.id, page.messages.map((message: Summary) => message.id)),
+      categorySnapshot(row.id, page.messages.map((message: Summary) => message.id), view),
       folder === "inbox" ? enqueue(row.id, page.messages) : Promise.resolve(),
     ]);
     return c.json({ ...page, taxonomy: snapshot.taxonomy, messages: page.messages.map((message: Summary) => {
@@ -142,8 +165,9 @@ mailboxes.get("/:mailboxId/messages/:messageId", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   const token = await providerToken(row, c.req.raw.headers);
   const message = await loadMessage(row, token, c.req.param("messageId"), true);
+  const view = parseCategoryView(c.req.query("view"));
   try {
-    const snapshot = await categorySnapshot(row.id, [message.id]);
+    const snapshot = await categorySnapshot(row.id, [message.id], view);
     const category = snapshot.results.get(message.id);
     return c.json({ taxonomy: snapshot.taxonomy, message: category ? { ...message, category } : message });
   } catch {
@@ -194,7 +218,7 @@ mailboxes.post("/:mailboxId/messages/batch-get", async (c) => {
   const token = await providerToken(row, c.req.raw.headers);
   const results = await Promise.all(body.ids.map(async (id: string) => { try { return { id, message: await loadMessage(row, token, id, true) }; } catch { return { id, error: "Could not load message." }; } }));
   try {
-    const snapshot = await categorySnapshot(row.id, body.ids);
+    const snapshot = await categorySnapshot(row.id, body.ids, parseCategoryView(c.req.query("view")));
     return c.json({ taxonomy: snapshot.taxonomy, results: results.map((result) => {
       const category = snapshot.results.get(result.id);
       return result.message && category ? { ...result, message: { ...result.message, category } } : result;
@@ -237,17 +261,51 @@ mailboxes.patch("/:mailboxId/messages/:messageId", async (c) => {
 
 mailboxes.post("/:mailboxId/messages/send", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
-  const { to, subject, body } = await c.req.json().catch(() => ({})) ?? {};
+  const content = parseDraftContent(await c.req.json().catch(() => null));
+  const token = await providerToken(row, c.req.raw.headers, "send");
+  await sendMessage(row, token, content);
+  return c.body(null, 202);
+});
+
+function parseDraftContent(input: unknown, allowEmpty = false) {
+  const { to, subject, body } = (input ?? {}) as Record<string, unknown>;
   const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
-  if (!Array.isArray(to) || to.length < 1 || to.length > 25 ||
+  if (!Array.isArray(to) || (!allowEmpty && to.length < 1) || to.length > 25 ||
     to.some((address) => typeof address !== "string" || address.length > 254 || /\s/.test(address) || !email.test(address)) ||
     typeof subject !== "string" || subject.length > 250 || /[\x00-\x1f]/.test(subject) ||
     typeof body !== "string" || body.length > 100_000) {
     throw new MailError(400, "Provide valid recipients, subject, and plain text body.");
   }
-  const token = await providerToken(row, c.req.raw.headers, "send");
-  await sendMessage(row, token, { to, subject, body });
+  return { to: to as string[], subject, body };
+}
+
+const draftLimit = bodyLimit({ maxSize: 650_000, onError: (c) => c.json({ message: "Draft is too large." }, 413) });
+mailboxes.get("/:mailboxId/drafts/:id", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  return c.json(await loadDraft(row, await providerToken(row, c.req.raw.headers), c.req.param("id")));
+});
+mailboxes.post("/:mailboxId/drafts", draftLimit, async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const content = parseDraftContent(await c.req.json().catch(() => null), true);
+  return c.json(await saveDraft(row, await providerToken(row, c.req.raw.headers, "modify"), content), 201);
+});
+mailboxes.put("/:mailboxId/drafts/:id", draftLimit, async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const content = parseDraftContent(await c.req.json().catch(() => null), true);
+  return c.json(await saveDraft(row, await providerToken(row, c.req.raw.headers, "modify"), content, c.req.param("id")));
+});
+mailboxes.post("/:mailboxId/drafts/:id/send", draftLimit, async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const content = parseDraftContent(await c.req.json().catch(() => null));
+  const token = await providerToken(row, c.req.raw.headers, "modify");
+  const sendToken = await providerToken(row, c.req.raw.headers, "send");
+  await saveDraft(row, token, content, c.req.param("id"), sendToken);
   return c.body(null, 202);
+});
+mailboxes.delete("/:mailboxId/drafts/:id", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  await deleteDraft(row, await providerToken(row, c.req.raw.headers, "modify"), c.req.param("id"));
+  return c.body(null, 204);
 });
 
 export default mailboxes;

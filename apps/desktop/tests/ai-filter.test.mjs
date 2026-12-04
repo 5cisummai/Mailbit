@@ -40,7 +40,7 @@ test("preview never applies automatically and confirmation applies edited catego
     { ...proposal().categories[0], name: "Customers" }, proposal().categories[1],
   ], version: 3 });
   expect(instance.changes).toEqual([["box/one", 3, true]]);
-  expect(instance.state.notice).toContain("Reclassification");
+  expect(instance.state.notice).toContain("View saved");
 });
 
 test("failed apply preserves the preview and requires a fresh version before retry", async () => {

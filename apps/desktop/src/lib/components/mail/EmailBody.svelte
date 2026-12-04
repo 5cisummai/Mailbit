@@ -69,7 +69,7 @@
 
       function activateLink(event: MouseEvent | KeyboardEvent) {
         if (event.type === "click" || event.type === "auxclick") event.preventDefault();
-        if (!event.isTrusted || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         const target = event.target as Node | null;
         const element = target?.nodeType === 1 ? target as Element : target?.parentElement;
         const anchor = element?.closest("a");

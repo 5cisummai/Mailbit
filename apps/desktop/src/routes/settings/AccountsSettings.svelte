@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { isTauri } from "@tauri-apps/api/core";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { apiOrigin, getSessionToken, request } from "$lib/api";
+  import { apiOrigin, getSessionToken, invalidateMailboxAccounts, request } from "$lib/api";
   import { Button } from "$lib/components/ui/button";
   import * as Item from "$lib/components/ui/item";
   import { accountDetails, authorizeProvider, loadAccounts, type Mailbox, type Permission, type Provider } from "$lib/settings/accounts";
@@ -40,6 +40,7 @@
       await authorizeProvider(provider, permission, {
         request, getToken: getSessionToken, apiOrigin, openWindow: openAuthorizationWindow, signal: lifetime.signal,
       });
+      invalidateMailboxAccounts();
       if (lifetime.signal.aborted) return;
       authorizationMessage = "Authorization completed. Check the saved permissions below.";
       await refresh();

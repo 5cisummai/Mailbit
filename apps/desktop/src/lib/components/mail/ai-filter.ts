@@ -1,5 +1,5 @@
 import {
-  applyCategories, categorizationRequest, isValidProposal, proposeCategories, proposalError,
+  applyCategories, categoryCreationVersion, categorizationRequest, isValidProposal, proposeCategories, proposalError,
   type CategorizationProgress, type CategoryProposal,
 } from "../../settings/categorization";
 import { validTaxonomy } from "./category-snapshot";
@@ -54,7 +54,7 @@ export function createAiFilter(
   async function generate() {
     const state = get();
     if (state.busy || state.review || state.requiresRefresh || !state.prompt.trim() || !state.progress?.taxonomy) return;
-    const version = state.progress.taxonomy.version;
+    const version = categoryCreationVersion(state.progress);
     update({ busy: "generating", error: "", notice: "" });
     try {
       const review = await proposeCategories(request, mailboxId, state.prompt.trim(), signal(120_000));
@@ -70,7 +70,7 @@ export function createAiFilter(
   async function apply() {
     const state = get();
     if (state.busy || state.requiresRefresh || !state.review || state.reviewVersion === undefined ||
-      state.reviewVersion !== state.progress?.taxonomy?.version || proposalError(state.review)) return;
+      state.reviewVersion !== categoryCreationVersion(state.progress) || proposalError(state.review)) return;
     const version = state.reviewVersion;
     update({ busy: "applying", error: "", notice: "" });
     try {
@@ -78,7 +78,7 @@ export function createAiFilter(
       if (lifetime.signal.aborted) return;
       onChanged(mailboxId, version, true);
       update({ review: undefined, reviewVersion: undefined, progress: undefined, requiresRefresh: true,
-        notice: "Categories applied. Reclassification is in progress." });
+        notice: "View saved. Mailbit is categorizing recent messages." });
     } catch (error) {
       if (!lifetime.signal.aborted) onChanged(mailboxId, version, false);
       update({ requiresRefresh: true,

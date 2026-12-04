@@ -24,6 +24,15 @@ export const categorizationMailbox = pgTable("categorization_mailbox", {
   categories: jsonb().$type<CategoryDefinition[]>(),
 });
 
+// Versions are immutable category sets. Version 1 is the built-in view.
+export const categorizationView = pgTable("categorization_view", {
+  mailboxId: text("mailbox_id").notNull().references(() => categorizationMailbox.mailboxId, { onDelete: "cascade" }),
+  version: integer().notNull(),
+  name: text(),
+  prompt: text(),
+  categories: jsonb().$type<CategoryDefinition[]>(),
+}, (table) => [primaryKey({ columns: [table.mailboxId, table.version] })]);
+
 export const categorizationOverride = pgTable("categorization_override", {
   mailboxId: text("mailbox_id").notNull().references(() => categorizationMailbox.mailboxId, { onDelete: "cascade" }),
   messageId: text("message_id").notNull(),

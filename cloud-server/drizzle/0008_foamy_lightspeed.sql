@@ -1,0 +1,1 @@
+ALTER TABLE "categorization_view" ADD COLUMN "name" text;

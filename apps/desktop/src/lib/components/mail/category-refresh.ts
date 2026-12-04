@@ -14,6 +14,7 @@ export async function refreshCategoryBatches<T>(
   signal: AbortSignal,
   snapshot: () => T,
   apply: (batch: CategoryBatch, ids: string[], snapshot: T) => "continue" | "restart" | "stop",
+  view?: number,
 ) {
   let failed = false;
   for (let offset = 0; offset < ids.length && !signal.aborted; offset += 20) {
@@ -21,7 +22,7 @@ export async function refreshCategoryBatches<T>(
     const token = snapshot();
     let batch: CategoryBatch;
     try {
-      batch = await request<CategoryBatch>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/batch-get`, {
+      batch = await request<CategoryBatch>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/batch-get${view === undefined ? "" : `?view=${view}`}`, {
         method: "POST",
         body: JSON.stringify({ ids: batchIds }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),

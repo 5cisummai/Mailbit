@@ -1,4 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
+import { ClientCache } from "./client-cache";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 const apiUrl = (import.meta.env.VITE_API_URL || "http://localhost:3000").replace(/\/$/, "");
@@ -11,19 +12,129 @@ export class ApiError extends Error {
   }
 }
 
-export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+const minute = 60_000;
+let cache = new ClientCache();
+let cacheToken: string | null = null;
+
+function sessionCache(token = getSessionToken()) {
+  if (token !== cacheToken) {
+    cache.invalidate(() => true);
+    cache = new ClientCache();
+    cacheToken = token;
+  }
+  return token;
+}
+
+function freshness(path: string) {
+  if (path === "/api/auth/get-session" || path === "/v1/mailboxes") return 5 * minute;
+  if (/^\/v1\/mailboxes\/[^/]+\/messages\/[^/]+\/sender-photo$/.test(path)) return 30 * minute;
+  if (/^\/v1\/mailboxes\/[^/]+\/messages\/[^/?]+\?view=/.test(path)) return Infinity;
+  if (/^\/v1\/mailboxes\/[^/]+\/messages\?/.test(path)) {
+    const query = new URLSearchParams(path.slice(path.indexOf("?") + 1));
+    return query.has("cursor") ? 5 * minute : minute;
+  }
+  if (/^\/v1\/mailboxes\/[^/]+\/(labels|categorization\/views)$/.test(path)) return 5 * minute;
+  return 0;
+}
+
+export function peekRequest<T>(path: string, maxAge = freshness(path)) {
+  if (sessionCache()) return cache.peek<T>(path, maxAge);
+}
+
+export function invalidateMailboxAccounts() {
+  sessionCache();
+  cache.invalidate((key) => key === "/v1/mailboxes" || key.startsWith("/v1/mailboxes/"));
+}
+
+function invalidateAfterWrite(path: string, method: string, body: RequestInit["body"]) {
+  const match = /^(\/v1\/mailboxes\/[^/]+)\/(messages|drafts|categorization)(?:\/|$)/.exec(path);
+  if (!match || !["POST", "PUT", "PATCH", "DELETE"].includes(method) || path.endsWith("/batch-get") || path.endsWith("/propose")) return;
+  const [, mailbox, resource] = match;
+  const messagePath = path.replace(/\/category$/, "");
+  if (resource === "messages" && method === "PATCH" && typeof body === "string") {
+    const { action } = JSON.parse(body);
+    if (action === "read" || action === "unread") {
+      const id = decodeURIComponent(path.slice((mailbox + "/messages/").length));
+      cache.update<{ messages: { id: string; unread?: boolean }[] }>(
+        (key) => key.startsWith(mailbox + "/messages?"),
+        (page) => ({ ...page, messages: page.messages.map((message) =>
+          message.id === id ? { ...message, unread: action === "unread" } : message
+        ) }),
+      );
+      return;
+    }
+  }
+  cache.invalidate((key) =>
+    (key.startsWith(mailbox + "/messages?") &&
+      (resource !== "drafts" || key.includes("folder=drafts") || path.endsWith("/send"))) ||
+    (resource === "categorization" && key === mailbox + "/categorization/views") ||
+    (resource === "categorization" && key.startsWith(mailbox + "/messages/") && key.includes("?view=")) ||
+    (resource === "messages" && key.startsWith(messagePath + "?"))
+  );
+}
+
+function senderPhotoKeys(mailboxId: string, messageId: string, senderEmail?: string | null) {
+  const mailbox = `/v1/mailboxes/${encodeURIComponent(mailboxId)}`;
+  const path = `${mailbox}/messages/${encodeURIComponent(messageId)}/sender-photo`;
+  const address = senderEmail?.trim().toLowerCase();
+  return { path, key: address ? `${mailbox}/sender-photos/${encodeURIComponent(address)}` : path };
+}
+
+export function peekSenderPhoto(mailboxId: string, messageId: string, senderEmail?: string | null) {
+  const { path, key } = senderPhotoKeys(mailboxId, messageId, senderEmail);
+  if (sessionCache()) return cache.peek<{ photo: string | null }>(key, freshness(path));
+}
+
+export function requestSenderPhoto(mailboxId: string, messageId: string, senderEmail: string | null | undefined, signal: AbortSignal) {
+  const { path, key } = senderPhotoKeys(mailboxId, messageId, senderEmail);
+  return cachedRequest<{ photo: string | null }>(path, { signal }, key);
+}
+
+export function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  return cachedRequest<T>(path, options, path);
+}
+
+async function cachedRequest<T>(path: string, options: RequestInit, key: string): Promise<T> {
+  const token = sessionCache();
+  const method = options.method?.toUpperCase() ?? "GET";
   const headers = new Headers(options.headers);
-  const token = sessionStorage.getItem(tokenKey);
+  const auth = headers.get("Authorization");
+  const maxAge = token && method === "GET" && (!auth || auth === `Bearer ${token}`) ? freshness(path) : 0;
+  if (!maxAge || options.cache === "no-store") return sendRequest<T>(path, options, token);
+
+  const signal = options.signal;
+  signal?.throwIfAborted();
+  const result = cache.read(key, options.cache === "reload" ? 0 : maxAge, async () => {
+    if (getSessionToken() !== token) throw new Error("Your session changed. Try again.");
+    return sendRequest<T>(path, { ...options, signal: AbortSignal.timeout(30_000) }, token);
+  });
+  if (!signal) return result;
+  // One consumer leaving the page must not cancel a request shared with another.
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    void result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+async function sendRequest<T>(path: string, options: RequestInit, token: string | null): Promise<T> {
+  const headers = new Headers(options.headers);
   if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
   if (options.body) headers.set("Content-Type", "application/json");
   let response: Response;
   try {
-    response = await fetch(`${apiUrl}${path}`, { ...options, headers });
+    response = await fetch(`${apiUrl}${path}`, { ...options, headers, cache: "no-store" });
   } catch {
     throw new Error("Could not reach the server. Check that it is running and try again.");
   }
   const data = await response.json().catch(() => ({}));
+  if (token !== getSessionToken()) throw new Error("Your session changed. Try again.");
+  if (response.status === 401 || (path === "/api/auth/get-session" && !data?.user)) {
+    cache.invalidate(() => true);
+  }
   if (!response.ok) throw new ApiError(response.status, typeof data.message === "string" ? data.message : "The server could not complete your request.");
+  if (path === "/api/auth/get-session" && !data?.user) return null as T;
+  invalidateAfterWrite(path, options.method?.toUpperCase() ?? "GET", options.body);
   return data as T;
 }
 
@@ -34,6 +145,7 @@ export async function signIn(email: string, password: string, name?: string) {
   });
   if (!result.token) throw new Error("Sign-in did not return a session.");
   sessionStorage.setItem(tokenKey, result.token);
+  sessionCache();
   window.dispatchEvent(new Event("mailbit-session-change"));
 }
 
@@ -61,6 +173,7 @@ export async function signInWithProvider(provider: "google" | "microsoft") {
       });
       if (result.status === "complete" && result.token) {
         sessionStorage.setItem(tokenKey, result.token);
+        sessionCache();
         window.dispatchEvent(new Event("mailbit-session-change"));
         return;
       }
@@ -81,6 +194,7 @@ export async function signOut() {
   } finally {
     if (sessionStorage.getItem(tokenKey) === token) {
       sessionStorage.removeItem(tokenKey);
+      sessionCache();
       window.dispatchEvent(new Event("mailbit-session-change"));
     }
   }
@@ -88,6 +202,10 @@ export async function signOut() {
 
 export function getSessionToken() {
   return sessionStorage.getItem(tokenKey);
+}
+
+export function restoreReaderSession(token: string) {
+  sessionStorage.setItem(tokenKey, token);
 }
 
 export function hasSession() {

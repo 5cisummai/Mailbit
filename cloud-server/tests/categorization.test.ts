@@ -40,13 +40,16 @@ test("proposal sends bounded metadata through structured private gateway output"
     { id: "family", name: "Family", description: "Family messages" },
   ];
   const fetchMock = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
-    content: [{ type: "text", text: JSON.stringify({ categories: generated }) }],
+    content: [{ type: "text", text: JSON.stringify({
+      name: "work mail",
+      categories: generated.map((category) => ({ ...category, name: category.name.toLowerCase() })),
+    }) }],
     finishReason: { unified: "stop", raw: "stop" },
     usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } }, warnings: [],
   }));
   try {
     const samples = Array.from({ length: 40 }, (_, i) => ({ id: `secret-id-${i}`, sender: "s".repeat(300), subject: "fixture-title", preview: "p".repeat(900) }));
-    expect(await proposeCategories("Sort my mail", samples, gateway("openai/gpt-4.1-mini"))).toEqual({ prompt: "Sort my mail", categories: generated });
+    expect(await proposeCategories("Sort my mail", samples, gateway("openai/gpt-4.1-mini"))).toEqual({ prompt: "Sort my mail", name: "Work Mail", categories: generated });
     const request = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
     expect(request.providerOptions.gateway).toMatchObject({ zeroDataRetention: true, disallowPromptTraining: true });
     expect(request.responseFormat.type).toBe("json");
@@ -73,7 +76,7 @@ test("proposal validation rejects reserved, duplicate and malformed categories",
 test("proposal rejects invalid model output and unavailable private routes", async () => {
   const fetchMock = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({
-      content: [{ type: "text", text: JSON.stringify({ categories: [
+      content: [{ type: "text", text: JSON.stringify({ name: "Work Mail", categories: [
         { id: "uncategorized", name: "Other", description: "Other" },
         { id: "work", name: "Work", description: "Work" },
       ] }) }], finishReason: { unified: "stop", raw: "stop" },

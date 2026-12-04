@@ -1,4 +1,8 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
+  import { flip } from "svelte/animate";
+  import { prefersReducedMotion } from "svelte/motion";
+  import * as ContextMenu from "$lib/components/ui/context-menu";
   import * as Collapsible from "$lib/components/ui/collapsible";
   import * as Avatar from "$lib/components/ui/avatar";
   import { uiSettings } from "$lib/settings/ui.svelte";
@@ -6,26 +10,21 @@
   import { Badge } from "$lib/components/ui/badge";
   import { Checkbox } from "$lib/components/ui/checkbox";
   import { Skeleton } from "$lib/components/ui/skeleton";
-  import { ChevronRight, Paperclip } from "@lucide/svelte";
+  import { ChevronRight, ListFilter, MailWarning, Paperclip } from "@lucide/svelte";
+  import type { MailFolder } from "./folders";
+  import MailEmptyState from "./MailEmptyState.svelte";
+  import MessageCategoryBadge from "./MessageCategoryBadge.svelte";
   import { navigateRows } from "./mail-list-keyboard";
   import { senderColorClass } from "./sender-colors";
   import { categoryDefinitions, type CategoryDefinition } from "$lib/settings/categorization";
   import {
     formatReceived,
     hasAttachments,
-    messageCategoryLabel,
     sampleLabels,
     senderInitials,
     type MessageEntry,
     type MessageGroup,
   } from "./types";
-
-  const categoryBadgeClasses = [
-    "bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-200",
-    "bg-teal-50 text-teal-800 dark:bg-teal-950 dark:text-teal-200",
-    "bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
-    "bg-violet-50 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
-  ];
 
   let {
     grouping,
@@ -41,15 +40,20 @@
     senderPhotos = {},
     isChecked,
     emptyStatus,
+    emptyFolder,
     listLabel = "Messages",
     hasFilters = false,
     nextCursor = null,
-    loading = false,
+    loadingMore = false,
+    paginationPaused = false,
     paginationError = "",
+    sparsePagination = false,
     onclearfilters,
     onloadmore,
     onselect,
     oncheckedchange,
+    ongroupcheckedchange,
+    rowMenu,
   }: {
     grouping: string;
     visibleEntries: MessageEntry[];
@@ -62,21 +66,26 @@
     visibleFields: string[];
     focusedMessageId?: string | null;
     senderPhotos?: Record<string, string | null>;
-    isChecked: (subject: string) => boolean;
+    isChecked: (id: string) => boolean;
     emptyStatus: string;
+    emptyFolder: MailFolder;
     listLabel?: string;
     hasFilters?: boolean;
     nextCursor?: string | null;
-    loading?: boolean;
+    loadingMore?: boolean;
+    paginationPaused?: boolean;
     paginationError?: string;
+    sparsePagination?: boolean;
     onclearfilters: () => void;
     onloadmore: () => void;
     onselect: (index: number) => void;
-    oncheckedchange: (subject: string, checked: boolean) => void;
+    oncheckedchange: (id: string, checked: boolean, extend?: boolean) => void;
+    ongroupcheckedchange: (ids: string[], checked: boolean) => void;
+    rowMenu: Snippet<[MessageEntry]>;
   } = $props();
 
   const keyboardHelpId = $props.id();
-  const showListSkeleton = $derived(visibleEntries.length === 0 && (loading || emptyStatus.startsWith("Loading")));
+  const showListSkeleton = $derived(visibleEntries.length === 0 && emptyStatus.startsWith("Loading"));
 
   function observeEnd(sentinel: HTMLElement) {
     let active = true;
@@ -94,16 +103,33 @@
   }
 </script>
 
+{#snippet groupHeader(group: MessageGroup, nested = false)}
+  {@const checkedCount = group.entries.filter(({ message }) => isChecked(message.id)).length}
+  <div class={["relative flex items-center rounded-md", !nested && "bg-muted"]}>
+    <Checkbox
+      class={["absolute z-10", nested ? "left-2" : "left-3"]}
+      aria-label={`Select all loaded messages in ${group.name}`}
+      checked={checkedCount === group.entries.length}
+      indeterminate={checkedCount > 0 && checkedCount < group.entries.length}
+      onCheckedChange={(checked) => ongroupcheckedchange(group.entries.map(({ message }) => message.id), checked)}
+    />
+    <Collapsible.Trigger class={[
+      "group flex w-full min-w-0 items-center rounded-md text-left text-sm font-medium focus-visible:outline-2",
+      nested ? "h-7 gap-1.5 pr-2 pl-9 hover:bg-muted/70" : "h-9 gap-2 pr-3 pl-10",
+    ]}>
+      <ChevronRight size={nested ? 12 : 14} class="shrink-0 text-muted-foreground group-data-[state=open]:rotate-90" aria-hidden="true" />
+      <span class="truncate">{group.name}</span>
+      <span class="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">{group.entries.length}<span class="sr-only"> loaded emails</span></span>
+      {#if nested}<span class="h-px flex-1 bg-border/60" aria-hidden="true"></span>{/if}
+    </Collapsible.Trigger>
+  </div>
+{/snippet}
+
 {#snippet categorySections(categories: (MessageGroup & { key: string })[])}
   {#each categories as category (category.key)}
     <Collapsible.Root open={isGroupOpen(category.key)} onOpenChange={(open) => ongroupopenchange(category.key, open)} class="px-2">
       <div class={["sticky z-10 -mx-2 bg-background px-2", grouping === "none" ? "top-0" : "top-10"]}>
-        <Collapsible.Trigger class="group flex h-7 w-full items-center gap-1.5 rounded px-2 text-left text-sm font-medium hover:bg-muted/70 focus-visible:outline-2">
-          <ChevronRight size={12} class="text-muted-foreground group-data-[state=open]:rotate-90" aria-hidden="true" />
-          {category.name}
-          <span class="text-xs font-normal text-muted-foreground tabular-nums" title="Loaded emails matching the current filters">{category.entries.length}<span class="sr-only"> loaded emails</span></span>
-          <span class="h-px flex-1 bg-border/60" aria-hidden="true"></span>
-        </Collapsible.Trigger>
+        {@render groupHeader(category, true)}
       </div>
       <Collapsible.Content>
         {@render messageRows(category.entries, category.name)}
@@ -140,14 +166,14 @@
   {/if}
 {/snippet}
 
-{#snippet messageMeta(message: MessageEntry["message"], categoryLabel: ReturnType<typeof messageCategoryLabel>)}
+{#snippet messageMeta(message: MessageEntry["message"])}
   {#if visibleFields.includes("attachments") && hasAttachments(message)}
     <span title="Has attachments" class="inline-flex shrink-0 text-muted-foreground">
       <Paperclip size={13} aria-hidden="true" /><span class="sr-only">Has attachments</span>
     </span>
   {/if}
-  {#if uiSettings.mailListLabels.checked && categoryLabel}
-    <Badge class={["border-0", categoryBadgeClasses[Math.max(0, categories.findIndex((category) => category.id === message.category)) % categoryBadgeClasses.length]]}>{categoryLabel}</Badge>
+  {#if uiSettings.mailListLabels.checked}
+    <MessageCategoryBadge category={message.category} {categories} />
   {/if}
   {#if uiSettings.mailListLabels.checked && message.label}
     <Badge variant="secondary" class={sampleLabels[message.label]}>{message.label}</Badge>
@@ -156,21 +182,36 @@
 
 {#snippet messageRows(items: MessageEntry[], label: string)}
   {@const comfortable = uiSettings.mailListDensity === "comfortable"}
+  {@const junkText = emptyFolder.id === "spam" ? "text-[#8e692f] dark:text-[#c8a265]" : ""}
   <ul aria-label={label} class="py-1">
     {#each items as { message, index } (message.id)}
-      {@const categoryLabel = messageCategoryLabel(message.category, categories)}
       {@const preview = message.preview?.trim() ?? ""}
-      <li id={`message-${index}`} class={[
+      <li id={`message-${index}`} animate:flip={{ duration: prefersReducedMotion.current ? 0 : 160 }}>
+      <ContextMenu.Root>
+      <ContextMenu.Trigger>
+      {#snippet child({ props })}
+      <div {...props} class={[
+        props.class,
         "group flex rounded-md px-3 text-sm hover:bg-muted/70",
         comfortable ? "items-start gap-2.5 py-2.5" : "items-center gap-2",
         uiSettings.mailListDensity === "compact" ? "min-h-8" : comfortable ? "min-h-14" : "min-h-10",
-        { "bg-muted": isChecked(message.subject) || focusedMessageId === message.id },
+        { "bg-muted": isChecked(message.id) || focusedMessageId === message.id },
       ]}>
         <Checkbox
           class={["pointer-fine:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 data-[state=checked]:opacity-100", comfortable && "mt-2.5"]}
           aria-label={`Select ${message.subject}`}
-          checked={isChecked(message.subject)}
-          onCheckedChange={(checked) => oncheckedchange(message.subject, checked)}
+          checked={isChecked(message.id)}
+          onCheckedChange={(checked) => oncheckedchange(message.id, checked)}
+          onclick={(event) => {
+            if (!event.shiftKey) return;
+            event.preventDefault();
+            oncheckedchange(message.id, !isChecked(message.id), true);
+          }}
+          onkeydown={(event) => {
+            if (!event.shiftKey || event.key !== " ") return;
+            event.preventDefault();
+            oncheckedchange(message.id, !isChecked(message.id), true);
+          }}
         />
         {#if comfortable}
           <button id={`open-message-${index}`} type="button" data-message-row aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 items-start gap-3 rounded text-left focus-visible:outline-2" onkeydown={navigateRows} onclick={() => onselect(index)}>
@@ -180,11 +221,11 @@
             {/if}
             <span class="flex min-w-0 flex-1 flex-col gap-0.5">
               <span class="flex min-w-0 items-center gap-2">
-                <span class={["min-w-0 flex-1 truncate", { "font-medium": message.unread }]}>{message.subject}</span>
-                {@render messageMeta(message, categoryLabel)}
+                <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>{message.subject}</span>
+                {@render messageMeta(message)}
               </span>
               <span class="flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground">
-                <span class="min-w-0 flex-1 truncate">
+                <span class={["min-w-0 flex-1 truncate", junkText]}>
                   {#if uiSettings.mailListSnippets.checked && preview}
                     {preview}
                   {:else if visibleFields.includes("sender")}
@@ -202,17 +243,24 @@
         {:else}
           <button id={`open-message-${index}`} type="button" data-message-row aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-2" onkeydown={navigateRows} onclick={() => onselect(index)}>
             <span class={["size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
-            {@render senderField(message, "sm", "hidden min-w-0 flex-[0_1_20%] max-w-60 text-muted-foreground sm:inline-flex")}
+            {@render senderField(message, "sm", `hidden min-w-0 flex-[0_1_20%] max-w-60 sm:inline-flex ${junkText || "text-muted-foreground"}`)}
             <span class="min-w-0 flex-1">
-              <span class={["block truncate", { "font-medium": message.unread }]}>{message.subject}</span>
+              <span class={["block truncate", junkText, { "font-medium": message.unread }]}>{message.subject}</span>
               {#if uiSettings.mailListSnippets.checked && preview}
-                <span class="block truncate text-xs text-muted-foreground">{preview}</span>
+                <span class={["block truncate text-xs", junkText || "text-muted-foreground"]}>{preview}</span>
               {/if}
             </span>
-            {@render messageMeta(message, categoryLabel)}
+            {@render messageMeta(message)}
             {#if visibleFields.includes("time")}<span class="w-16 shrink-0 text-right text-xs text-muted-foreground">{formatReceived(message.receivedAt)}</span>{/if}
           </button>
         {/if}
+      </div>
+      {/snippet}
+      </ContextMenu.Trigger>
+      <ContextMenu.Content class="w-52">
+        {@render rowMenu({ message, index })}
+      </ContextMenu.Content>
+      </ContextMenu.Root>
       </li>
     {/each}
   </ul>
@@ -270,10 +318,18 @@
       {@render listSkeleton(10, "Loading messages")}
     </div>
   {:else if visibleEntries.length === 0}
-    <div class="grid justify-items-center gap-2 p-8 text-sm text-muted-foreground">
-      <p>{hasFilters ? "No messages match your filters." : emptyStatus}</p>
-      {#if hasFilters}<Button variant="outline" size="sm" onclick={onclearfilters}>Clear filters</Button>{/if}
-    </div>
+    {@const folderIsEmpty = emptyStatus === emptyFolder.emptyStatus}
+    <MailEmptyState
+      icon={hasFilters ? ListFilter : folderIsEmpty ? emptyFolder.icon : MailWarning}
+      title={hasFilters ? "No matching messages" : emptyStatus}
+      description={hasFilters ? "Try changing your filters to see more messages." : folderIsEmpty ? emptyFolder.emptyDescription : undefined}
+      class="min-h-64 py-12"
+      announce
+    >
+      {#if hasFilters}
+        <Button variant="outline" size="sm" class="mt-4" onclick={onclearfilters}>Clear filters</Button>
+      {/if}
+    </MailEmptyState>
   {:else if showCategorySubgroups}
     {#each categoryGroups as group (group.key)}
       {#if grouping === "none"}
@@ -281,11 +337,7 @@
       {:else}
         <Collapsible.Root open={isGroupOpen(group.key)} onOpenChange={(open) => ongroupopenchange(group.key, open)} class="px-2">
           <div class="sticky top-0 z-20 -mx-2 bg-background px-2 pt-2">
-            <Collapsible.Trigger class="group flex h-9 w-full items-center gap-2 rounded-md bg-muted px-3 text-left text-sm font-medium focus-visible:outline-2">
-              <ChevronRight size={14} class="text-muted-foreground group-data-[state=open]:rotate-90" aria-hidden="true" />
-              {group.name}
-              <span class="text-xs font-normal text-muted-foreground tabular-nums">{group.entries.length}<span class="sr-only"> loaded emails</span></span>
-            </Collapsible.Trigger>
+            {@render groupHeader(group)}
           </div>
           <Collapsible.Content>
             {@render categorySections(group.categories)}
@@ -299,11 +351,7 @@
     {#each visibleGroups as group (group.name)}
       <Collapsible.Root open={true} class="px-2">
         <div class="sticky top-0 z-20 -mx-2 bg-background px-2 pt-2">
-          <Collapsible.Trigger class="group flex h-9 w-full items-center gap-2 rounded-md bg-muted px-3 text-left text-sm font-medium focus-visible:outline-2">
-            <ChevronRight size={14} class="text-muted-foreground group-data-[state=open]:rotate-90" />
-            {group.name}
-            <span class="text-xs font-normal text-muted-foreground tabular-nums">{group.entries.length}</span>
-          </Collapsible.Trigger>
+          {@render groupHeader(group)}
         </div>
         <Collapsible.Content>
           {@render messageRows(group.entries, group.name)}
@@ -312,7 +360,7 @@
     {/each}
   {/if}
   {#if nextCursor && !showListSkeleton}
-    {#if loading}
+    {#if loadingMore}
       <div class="p-2">
         <span class="sr-only" role="status">Loading more messages</span>
         {@render listSkeleton(3, "Loading more messages")}
@@ -322,8 +370,12 @@
         <p role="status">{paginationError}</p>
         <Button variant="outline" size="sm" onclick={onloadmore}>Retry</Button>
       </div>
-    {:else}
-      <!-- Re-observe after each page even when filtering keeps the sentinel in view. -->
+    {:else if !paginationPaused && sparsePagination && visibleEntries.length === 0}
+      <div class="flex justify-center p-4">
+        <Button variant="outline" size="sm" onclick={onloadmore}>Load more messages</Button>
+      </div>
+    {:else if !paginationPaused}
+      <!-- Re-observe after each page or refresh, even if the cursor stays in view. -->
       {#key nextCursor}
         <div class="h-px" aria-hidden="true" {@attach observeEnd}></div>
       {/key}

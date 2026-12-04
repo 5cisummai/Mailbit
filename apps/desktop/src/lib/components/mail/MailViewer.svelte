@@ -1,19 +1,22 @@
 <script lang="ts">
+  import { LinkPreview as HoverCard } from "bits-ui";
   import * as Collapsible from "$lib/components/ui/collapsible";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
   import { Button, buttonVariants } from "$lib/components/ui/button";
   import * as Avatar from "$lib/components/ui/avatar";
   import { Badge } from "$lib/components/ui/badge";
   import { Skeleton } from "$lib/components/ui/skeleton";
-  import { Archive, Trash2, Clock, Star, Tag, Tags, ChevronUp, ChevronDown, Paperclip, Reply, Forward, MailOpen } from "@lucide/svelte";
+  import { Archive, Trash2, Clock, Star, Tag, Tags, ChevronUp, ChevronDown, Paperclip, Reply, Forward, MailOpen, Mail } from "@lucide/svelte";
   import { privacySettings } from "$lib/settings/privacy.svelte";
   import { readingSettings, readingTextScale } from "$lib/settings/reading.svelte";
   import EmailBody from "./EmailBody.svelte";
+  import MailEmptyState from "./MailEmptyState.svelte";
+  import MessageCategoryBadge from "./MessageCategoryBadge.svelte";
   import { type MessageCategory } from "./category-corrections";
   import { categoryDefinitions, uncategorizedCategory, type CategoryDefinition } from "$lib/settings/categorization";
   import { htmlToText } from "./html-to-text";
   import { senderColorClass } from "./sender-colors";
-  import { formatReceived, sampleLabels, senderInitials, type MailLabel, type Message } from "./types";
+  import { formatReceived, messageCategoryLabel, sampleLabels, senderInitials, type MailLabel, type Message } from "./types";
 
   let {
     message = undefined,
@@ -25,9 +28,11 @@
     readStatus = "",
     bodyLoading = false,
     showEmpty = false,
+    readerOnly = false,
     canGoPrevious = false,
     canGoNext = false,
     canModify = false,
+    canSend = false,
     actionPending = false,
     categoryPending = false,
     categoryError = "",
@@ -42,6 +47,8 @@
     onsnooze,
     ontogglelabel,
     oncategorychange,
+    onreply,
+    onforward,
   }: {
     message?: Message;
     messageId?: string | null;
@@ -52,9 +59,11 @@
     readStatus?: string;
     bodyLoading?: boolean;
     showEmpty?: boolean;
+    readerOnly?: boolean;
     canGoPrevious?: boolean;
     canGoNext?: boolean;
     canModify?: boolean;
+    canSend?: boolean;
     actionPending?: boolean;
     categoryPending?: boolean;
     categoryError?: string;
@@ -69,14 +78,21 @@
     onsnooze?: (until: string) => void;
     ontogglelabel?: (labelId: string, enabled: boolean) => void;
     oncategorychange?: (category: MessageCategory) => void;
+    onreply?: () => void;
+    onforward?: () => void;
   } = $props();
 
   let readerHeading: HTMLHeadingElement | undefined = $state();
   let categoryMenuOpen = $state(false);
   const busy = $derived(actionPending || bodyLoading || !message);
   const modifyTitle = $derived(canModify ? undefined : "Sign out and sign in again to grant mailbox write access");
+  const sendTitle = $derived(canSend ? undefined : "Sign out and sign in again to grant send access");
   const starred = $derived(Boolean(message?.starred));
   const activeLabelIds = $derived(new Set(message?.labelIds ?? []));
+  const hasCategory = $derived(Boolean(messageCategoryLabel(message?.category, categories)));
+  const appliedLabels = $derived(labels.filter((label) => activeLabelIds.has(label.id)));
+  const visibleLabelCount = $derived(3 - Number(hasCategory) - Number(Boolean(message?.label)));
+  const overflowLabels = $derived(appliedLabels.slice(visibleLabelCount));
   const textScale = $derived(readingTextScale[readingSettings.textSize]);
   const plainBody = $derived.by(() => {
     if (!readingSettings.plainText || !message) return "";
@@ -170,7 +186,8 @@
 
 {#if message}
   <article aria-labelledby="message-subject" class="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-    <div role="toolbar" aria-label="Message actions" {@attach messageToolbar} class="flex h-10 shrink-0 items-center justify-between gap-1 bg-background px-3 text-muted-foreground" data-tauri-drag-region>
+    {#if !readerOnly}
+    <div role="toolbar" aria-label="Message actions" {@attach messageToolbar} class="flex h-10 shrink-0 items-center justify-between gap-1 bg-background px-3 pt-2 text-muted-foreground" data-tauri-drag-region>
       <div class="flex">
         {#if message.unread}
           <Button data-message-action variant="ghost" size="icon-sm" aria-label="Mark as read" title={modifyTitle ?? "Mark as read"} disabled={busy} onclick={() => onmarkread?.()}><MailOpen /></Button>
@@ -261,17 +278,38 @@
         <Button data-message-action variant="ghost" size="icon-sm" aria-label="Next message" disabled={!canGoNext} onclick={() => onnext?.()}><ChevronDown /></Button>
       </div>
     </div>
+    {/if}
     <div class="min-h-0 flex-1 overflow-y-auto">
     <div class="mx-auto max-w-4xl p-3 sm:p-5">
       <header class="grid gap-4 px-6 pt-6">
-        <div class="grid gap-2">
-          <h1 id="message-subject" tabindex="-1" bind:this={readerHeading} class="text-2xl font-semibold tracking-tight">{message.subject}</h1>
-          <div class="flex flex-wrap gap-2">
-            <Badge variant="secondary">{folderLabel}</Badge>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 id="message-subject" tabindex="-1" bind:this={readerHeading} class="min-w-0 text-2xl font-semibold tracking-tight break-words">{message.subject}</h1>
+          <div class="flex min-w-0 flex-wrap gap-2">
+            <MessageCategoryBadge category={message.category} {categories} fallback={!message.label && appliedLabels.length === 0 ? folderLabel : undefined} />
             {#if message.label}<Badge variant="secondary" class={sampleLabels[message.label]}>{message.label}</Badge>{/if}
-            {#each labels.filter((label) => activeLabelIds.has(label.id)) as label (label.id)}
+            {#each appliedLabels.slice(0, visibleLabelCount) as label (label.id)}
               <Badge variant="outline">{label.name}</Badge>
             {/each}
+            {#if overflowLabels.length}
+              {#key messageId}
+                <HoverCard.Root openDelay={150}>
+                  <HoverCard.Trigger>
+                    {#snippet child({ props })}
+                      <Button {...props} variant="outline" size="sm" class="h-5 rounded-full px-2 text-xs" aria-label={`Show ${overflowLabels.length} more labels`}>
+                        +{overflowLabels.length} more
+                      </Button>
+                    {/snippet}
+                  </HoverCard.Trigger>
+                  <HoverCard.Portal>
+                    <HoverCard.Content align="start" sideOffset={6} class="z-50 flex max-h-64 max-w-xs flex-wrap gap-2 overflow-y-auto rounded-md border bg-popover p-3 text-popover-foreground shadow-md">
+                      {#each overflowLabels as label (label.id)}
+                        <Badge variant="outline" class="h-auto whitespace-normal break-all">{label.name}</Badge>
+                      {/each}
+                    </HoverCard.Content>
+                  </HoverCard.Portal>
+                </HoverCard.Root>
+              {/key}
+            {/if}
           </div>
         </div>
         {#key messageId}
@@ -340,13 +378,15 @@
           </ul>
         {/if}
       </section>
+      {#if !readerOnly}
       <footer class="flex gap-2 px-6 pb-8">
-        <Button variant="outline" disabled><Reply /> Reply</Button>
-        <Button variant="outline" disabled><Forward /> Forward</Button>
+        <Button variant="outline" title={sendTitle ?? "Reply"} disabled={busy} onclick={() => onreply?.()}><Reply /> Reply</Button>
+        <Button variant="outline" title={sendTitle ?? "Forward"} disabled={busy} onclick={() => onforward?.()}><Forward /> Forward</Button>
       </footer>
+      {/if}
     </div>
     </div>
   </article>
 {:else if showEmpty}
-  <div class="grid h-full place-items-center text-sm text-muted-foreground">Select an email to read it.</div>
+  <MailEmptyState icon={Mail} title="Your reading space" description="Select an email to read it here." class="h-full" />
 {/if}

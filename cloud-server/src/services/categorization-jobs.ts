@@ -1,12 +1,15 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/client";
-import { categorizationItem as item, categorizationMailbox as mailbox, categorizationOverride as override } from "../db/app-schema";
-import { boundedSummary, classify, defaultCategories, fallbackCategory, type Category, type CategoryDefinition, type Summary } from "./categorization";
+import { categorizationItem as item, categorizationMailbox as mailbox, categorizationOverride as override, categorizationView as view } from "../db/app-schema";
+import { actionCategories, boundedSummary, classify, defaultCategories, fallbackCategory, titleCaseCategory, type Category, type CategoryDefinition, type Summary } from "./categorization";
+
+const actionViewPrompt = "builtin:action";
 
 // All changes to a mailbox's enabled state and queue are serialized on this row.
 async function lockMailbox(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], mailboxId: string) {
   await tx.insert(mailbox).values({ mailboxId }).onConflictDoNothing();
   const [row] = await tx.select().from(mailbox).where(eq(mailbox.mailboxId, mailboxId)).for("update");
+  await tx.insert(view).values({ mailboxId, version: 1 }).onConflictDoNothing();
   return row!;
 }
 
@@ -41,21 +44,25 @@ export async function enqueue(mailboxId: string, summaries: Summary[], expectedG
     const [row] = await tx.select().from(mailbox).where(eq(mailbox.mailboxId, mailboxId)).for("update");
     if (!row?.generation || (expectedGeneration && row.generation !== expectedGeneration)) return;
     if (!summaries.length) return;
-    const overrides = await tx.select({ id: override.messageId }).from(override)
-      .where(and(eq(override.mailboxId, mailboxId), eq(override.version, row.version), inArray(override.messageId, summaries.map((message) => message.id))));
-    const overridden = new Set(overrides.map(({ id }) => id));
-    const remaining = summaries.filter((message) => !overridden.has(message.id));
-    if (remaining.length) await tx.insert(item).values(remaining.map((message) => ({
-      mailboxId, messageId: message.id, version: row.version, summary: boundedSummary(message),
-      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-    }))).onConflictDoNothing();
+    const views = await tx.select({ version: view.version }).from(view).where(eq(view.mailboxId, mailboxId));
+    for (const current of views) {
+      const overrides = await tx.select({ id: override.messageId }).from(override)
+        .where(and(eq(override.mailboxId, mailboxId), eq(override.version, current.version), inArray(override.messageId, summaries.map((message) => message.id))));
+      const overridden = new Set(overrides.map(({ id }) => id));
+      const remaining = summaries.filter((message) => !overridden.has(message.id));
+      if (remaining.length) await tx.insert(item).values(remaining.map((message) => ({
+        mailboxId, messageId: message.id, version: current.version, summary: boundedSummary(message),
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      }))).onConflictDoNothing();
+    }
   });
 }
 
 export async function setManualCategory(mailboxId: string, messageId: string, category: Category, expectedVersion: number) {
   return db.transaction(async (tx) => {
-    const row = await lockMailbox(tx, mailboxId);
-    if (row.version !== expectedVersion) return "conflict" as const;
+    await lockMailbox(tx, mailboxId);
+    const [row] = await tx.select().from(view).where(and(eq(view.mailboxId, mailboxId), eq(view.version, expectedVersion)));
+    if (!row) return "conflict" as const;
     if (category !== fallbackCategory.id && !(row.categories ?? defaultCategories).some((entry) => entry.id === category)) return "invalid" as const;
     await tx.insert(override).values({ mailboxId, messageId, category, version: row.version })
       .onConflictDoUpdate({ target: [override.mailboxId, override.messageId, override.version], set: { category } });
@@ -66,13 +73,16 @@ export async function setManualCategory(mailboxId: string, messageId: string, ca
   });
 }
 
-function taxonomyFromMailbox(box: typeof mailbox.$inferSelect) {
-  return { version: box.version, prompt: box.prompt, categories: [...(box.categories ?? defaultCategories), fallbackCategory] };
+function taxonomyFromMailbox(box: Pick<typeof view.$inferSelect, "version" | "prompt" | "categories">) {
+  return { version: box.version, prompt: box.prompt, categories: [...(box.categories ?? defaultCategories).map((category) => ({ ...category, name: titleCaseCategory(category.name) })), fallbackCategory] };
 }
 
-export async function categorySnapshot(mailboxId: string, ids: string[]) {
+export async function categorySnapshot(mailboxId: string, ids: string[], version?: number) {
   return db.transaction(async (tx) => {
-    const box = await lockMailbox(tx, mailboxId);
+    await lockMailbox(tx, mailboxId);
+    const [box] = await tx.select().from(view).where(and(eq(view.mailboxId, mailboxId), version === undefined ? undefined : eq(view.version, version)))
+      .orderBy(desc(view.version)).limit(1);
+    if (!box) throw new Error("Unknown category view");
     const results = new Map<string, Category>();
     if (ids.length) {
       const rows = await tx.select({ id: item.messageId, category: item.category }).from(item)
@@ -86,8 +96,41 @@ export async function categorySnapshot(mailboxId: string, ids: string[]) {
   });
 }
 
+export async function categoryViews(mailboxId: string) {
+  return db.transaction(async (tx) => {
+    const box = await lockMailbox(tx, mailboxId);
+    let rows = await tx.select().from(view).where(eq(view.mailboxId, mailboxId)).orderBy(view.version);
+    if (!rows.some((row) => row.prompt === actionViewPrompt) && box.version < 2147483647) {
+      const version = box.version + 1;
+      await tx.insert(view).values({ mailboxId, version, name: "Action", prompt: actionViewPrompt, categories: actionCategories });
+      await tx.update(mailbox).set({ version, revision: crypto.randomUUID() }).where(eq(mailbox.mailboxId, mailboxId));
+      rows = await tx.select().from(view).where(eq(view.mailboxId, mailboxId)).orderBy(view.version);
+    }
+    return rows.map((row) => ({ ...taxonomyFromMailbox(row), name: row.name, builtin: row.version === 1 || row.prompt === actionViewPrompt }));
+  });
+}
+
 export async function categoryResults(mailboxId: string, ids: string[]) {
   return (await categorySnapshot(mailboxId, ids)).results;
+}
+
+export async function deleteCategoryView(mailboxId: string, version: number) {
+  if (version <= 1) return false;
+  return db.transaction(async (tx) => {
+    await lockMailbox(tx, mailboxId);
+    const [selected] = await tx.select().from(view).where(and(eq(view.mailboxId, mailboxId), eq(view.version, version)));
+    if (selected?.prompt === actionViewPrompt) return false;
+    const [deleted] = await tx.delete(view).where(and(eq(view.mailboxId, mailboxId), eq(view.version, version))).returning();
+    if (!deleted) return false;
+    await tx.delete(item).where(and(eq(item.mailboxId, mailboxId), eq(item.version, version)));
+    await tx.delete(override).where(and(eq(override.mailboxId, mailboxId), eq(override.version, version)));
+    await tx.update(mailbox).set({
+      revision: crypto.randomUUID(),
+      prompt: sql`case when ${mailbox.version} = ${version} then null else ${mailbox.prompt} end`,
+      categories: sql`case when ${mailbox.version} = ${version} then null else ${mailbox.categories} end`,
+    }).where(eq(mailbox.mailboxId, mailboxId));
+    return true;
+  });
 }
 
 export async function categorizationApplySnapshot(mailboxId: string) {
@@ -100,29 +143,29 @@ export async function categorizationApplySnapshot(mailboxId: string) {
 export async function categorizationStatus(mailboxId: string) {
   return db.transaction(async (tx) => {
     const box = await lockMailbox(tx, mailboxId);
+    const [active] = await tx.select().from(view).where(eq(view.mailboxId, mailboxId)).orderBy(desc(view.version)).limit(1);
     const [counts] = await tx.select({
       completed: sql<number>`count(*) filter (where ${item.category} is not null)::int`,
       pending: sql<number>`count(*) filter (where ${item.summary} is not null and ${item.expiresAt} > now())::int`,
       failed: sql<number>`count(*) filter (where ${item.category} is null and (${item.summary} is null or ${item.expiresAt} <= now()))::int`,
-    }).from(item).where(and(eq(item.mailboxId, mailboxId), eq(item.version, box.version)));
-    const [manual] = await tx.select({ count: sql<number>`count(*)::int` }).from(override).where(and(eq(override.mailboxId, mailboxId), eq(override.version, box.version)));
+    }).from(item).where(and(eq(item.mailboxId, mailboxId), eq(item.version, active!.version)));
+    const [manual] = await tx.select({ count: sql<number>`count(*)::int` }).from(override).where(and(eq(override.mailboxId, mailboxId), eq(override.version, active!.version)));
     return {
       enabled: !!box.generation, version: box.version, ...counts,
       completed: (counts?.completed ?? 0) + (manual?.count ?? 0),
-      taxonomy: taxonomyFromMailbox(box),
+      taxonomy: taxonomyFromMailbox(active!),
     };
   });
 }
 
-export async function applyTaxonomy(mailboxId: string, prompt: string, definitions: CategoryDefinition[], expectedVersion: number, expectedRevision: string, summaries: Summary[]) {
+export async function applyTaxonomy(mailboxId: string, prompt: string, definitions: CategoryDefinition[], expectedVersion: number, expectedRevision: string, summaries: Summary[], name?: string) {
   return db.transaction(async (tx) => {
     const row = await lockMailbox(tx, mailboxId);
     if (row.version !== expectedVersion || row.revision !== expectedRevision || row.version >= 2147483647) return false;
     const version = row.version + 1;
-    const generation = crypto.randomUUID();
+    const generation = row.generation ?? crypto.randomUUID();
     await tx.update(mailbox).set({ version, prompt, categories: definitions, generation, revision: crypto.randomUUID() }).where(eq(mailbox.mailboxId, mailboxId));
-    // Drop old pending summaries, retaining completed results and manual choices for audit.
-    await tx.delete(item).where(and(eq(item.mailboxId, mailboxId), sql`${item.category} is null`));
+    await tx.insert(view).values({ mailboxId, version, name, prompt, categories: definitions });
     const unique = [...new Map(summaries.slice(0, 200).map((summary) => [summary.id, summary])).values()];
     if (unique.length) await tx.insert(item).values(unique.map((summary) => ({
       mailboxId, messageId: summary.id, version, summary: boundedSummary(summary),
@@ -139,7 +182,7 @@ export async function runCategorizationOnce(model: string, classifySummary: type
   const [job] = await db.transaction(async (tx) => {
     const [next] = await tx.select().from(item)
       .where(sql`${item.summary} is not null and ${item.availableAt} <= now() and ${item.expiresAt} > now()
-        and exists (select 1 from ${mailbox} where ${mailbox.mailboxId} = ${item.mailboxId} and ${mailbox.generation} is not null and ${mailbox.version} = ${item.version})`)
+        and exists (select 1 from ${mailbox} where ${mailbox.mailboxId} = ${item.mailboxId} and ${mailbox.generation} is not null and exists (select 1 from ${view} where ${view.mailboxId} = ${item.mailboxId} and ${view.version} = ${item.version}))`)
       .orderBy(item.availableAt).limit(1).for("update", { skipLocked: true });
     if (!next) return [];
     return tx.update(item).set({ lease, availableAt: sql`now() + interval '1 minute'` })
@@ -148,15 +191,16 @@ export async function runCategorizationOnce(model: string, classifySummary: type
   });
   if (!job?.summary) return false;
   const owned = and(eq(item.mailboxId, job.mailboxId), eq(item.messageId, job.messageId), eq(item.version, job.version), eq(item.lease, lease), sql`${item.expiresAt} > now()`);
-  const [stillOwned] = await db.select({ generation: mailbox.generation, version: mailbox.version, categories: mailbox.categories }).from(item)
+  const [stillOwned] = await db.select({ generation: mailbox.generation, categories: view.categories }).from(item)
     .innerJoin(mailbox, eq(mailbox.mailboxId, item.mailboxId))
-    .where(and(owned, eq(mailbox.version, job.version), sql`${mailbox.generation} is not null`));
+    .innerJoin(view, and(eq(view.mailboxId, item.mailboxId), eq(view.version, item.version)))
+    .where(and(owned, sql`${mailbox.generation} is not null`));
   if (!stillOwned?.generation) return true;
   const finish = async (values: Partial<typeof item.$inferInsert>) => {
     await db.transaction(async (tx) => {
       const [row] = await tx.select({ generation: mailbox.generation, version: mailbox.version }).from(mailbox)
         .where(eq(mailbox.mailboxId, job.mailboxId)).for("update");
-      if (row?.generation === stillOwned.generation && row.version === job.version) await tx.update(item).set(values).where(owned);
+      if (row?.generation === stillOwned.generation) await tx.update(item).set(values).where(owned);
     });
   };
   let category: Category;

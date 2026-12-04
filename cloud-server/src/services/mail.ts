@@ -141,7 +141,7 @@ async function providerFetch(url: string, token: string, method = "GET", body?: 
   }
   if (!response.ok) {
     diagnostic("provider.request_rejected", { provider, method, status: response.status });
-    throw new MailError(response.status === 401 ? 401 : response.status === 403 ? 403 : 502, response.status === 403 ? "The provider denied mailbox access. Check permissions and reconnect." : "The mail provider could not load messages.");
+    throw new MailError(response.status === 401 ? 401 : response.status === 403 ? 403 : response.status === 404 ? 404 : 502, response.status === 403 ? "The provider denied mailbox access. Check permissions and reconnect." : "The mail provider could not load messages.");
   }
   if (response.status === 204 || response.status === 202) return;
   return response.json();
@@ -207,6 +207,16 @@ export async function loadMessage(row: Mailbox, token: string, id: string, full 
 export async function listMessages(row: Mailbox, token: string, requested: number, cursor?: string, folder: MailFolder = "inbox") {
   if (row.providerId === "google") {
     const params = new URLSearchParams({ maxResults: String(requested) });
+    if (folder === "drafts") {
+      if (cursor) params.set("pageToken", cursor);
+      const page = await providerFetch(`${gmailDrafts}?${params}`, token);
+      const messages = await Promise.all((page.drafts ?? []).map(async (draft: { id: string; message: { id: string } }) => ({
+        ...await loadMessage(row, token, draft.message.id),
+        id: draft.id,
+        unread: false,
+      })));
+      return { messages, nextCursor: page.nextPageToken ?? null };
+    }
     const query = googleFolders[folder];
     if ("labelIds" in query) params.set("labelIds", query.labelIds);
     else if ("q" in query) params.set("q", query.q);
@@ -235,6 +245,28 @@ export async function listMessages(row: Mailbox, token: string, requested: numbe
   const skip = nextUrl?.searchParams.get("$skip");
   const nextCursor = skiptoken ? Buffer.from(JSON.stringify({ skiptoken })).toString("base64url") : skip ? Buffer.from(JSON.stringify({ skip })).toString("base64url") : null;
   return { messages: (result.value ?? []).map((item: any) => graphMessage(item, false)), nextCursor };
+}
+
+export async function listLabeledMessages(
+  row: Mailbox, token: string, requested: number, cursor: string | undefined, folder: MailFolder, labelIds: string[],
+) {
+  const labels = new Set(labelIds);
+  if (labels.size > 50 || labelIds.some((id) => !validLabelId(id))) {
+    throw new MailError(400, "Invalid label filter.");
+  }
+  if (!labels.size) return listMessages(row, token, requested, cursor, folder);
+
+  const messages: Message[] = [];
+  let nextCursor = cursor ?? null;
+  // Bound provider reads per request. A sparse page still carries its continuation.
+  for (let page = 0; page < 3; page++) {
+    const result = await listMessages(row, token, requested - messages.length, nextCursor ?? undefined, folder);
+    messages.push(...result.messages.filter((message: Message) => message.labelIds.some((id) => labels.has(id))));
+    if (result.nextCursor && result.nextCursor === nextCursor) throw new MailError(502, "Mailbox pagination did not advance.");
+    nextCursor = result.nextCursor;
+    if (!nextCursor || messages.length >= requested) break;
+  }
+  return { messages, nextCursor };
 }
 
 export type MessageAction =
@@ -379,6 +411,13 @@ export async function sendMessage(row: Mailbox, token: string, draft: { to: stri
     });
     return;
   }
+  await providerFetch(gmailBase + "/send", token, "POST", { raw: draftMime(draft) });
+}
+
+type DraftContent = { to: string[]; subject: string; body: string };
+const gmailDrafts = "https://gmail.googleapis.com/gmail/v1/users/me/drafts";
+
+function draftMime(draft: DraftContent) {
   const encodedSubject = Array.from(draft.subject.matchAll(/.{1,10}/gu), ([part]) =>
     "=?UTF-8?B?" + Buffer.from(part).toString("base64") + "?=").join("\r\n ");
   const encodedBody = Buffer.from(draft.body).toString("base64").match(/.{1,76}/g)?.join("\r\n") ?? "";
@@ -391,5 +430,63 @@ export async function sendMessage(row: Mailbox, token: string, draft: { to: stri
     "",
     encodedBody,
   ].join("\r\n");
-  await providerFetch(gmailBase + "/send", token, "POST", { raw: Buffer.from(mime).toString("base64url") });
+  return Buffer.from(mime).toString("base64url");
+}
+
+function draftPath(row: Mailbox, id: string) {
+  if (!validId(id)) throw new MailError(400, "Invalid draft ID.");
+  return (row.providerId === "google" ? gmailDrafts : graphBase) + "/" + encodeURIComponent(id);
+}
+
+export async function loadDraft(row: Mailbox, token: string, id: string) {
+  const path = draftPath(row, id);
+  if (row.providerId === "google") {
+    const { message } = await providerFetch(path + "?format=full", token);
+    const headers = new Map<string, string>((message.payload?.headers ?? []).map(
+      (header: { name: string; value: string }) => [header.name.toLowerCase(), header.value],
+    ));
+    const parsed = gmailMessage(message, true);
+    return {
+      id, to: headers.get("to") ?? "", subject: headers.get("subject") ?? "", body: parsed.body ?? "",
+      editable: message.payload?.mimeType === "text/plain" && !parsed.hasAttachments &&
+        !message.payload?.body?.attachmentId && !headers.has("cc") && !headers.has("bcc") &&
+        !headers.has("in-reply-to") && !headers.has("references") && !headers.has("reply-to"),
+    };
+  }
+  const data = await providerFetch(path + "?$select=isDraft,toRecipients,ccRecipients,bccRecipients,replyTo,subject,body,hasAttachments", token);
+  if (!data.isDraft) throw new MailError(404, "Draft not found.");
+  return {
+    id, to: (data.toRecipients ?? []).map((item: { emailAddress: { address: string } }) => item.emailAddress.address).join(", "),
+    subject: data.subject ?? "", body: data.body?.contentType?.toLowerCase() === "text" ? data.body.content : "",
+    editable: data.body?.contentType?.toLowerCase() === "text" && !data.hasAttachments &&
+      !data.ccRecipients?.length && !data.bccRecipients?.length && !data.replyTo?.length,
+  };
+}
+
+export async function saveDraft(row: Mailbox, token: string, draft: DraftContent, id?: string, sendToken?: string) {
+  const path = id === undefined ? (row.providerId === "google" ? gmailDrafts : graphBase) : draftPath(row, id);
+  if (id !== undefined && !(await loadDraft(row, token, id)).editable) {
+    throw new MailError(400, "Open this draft in your mail provider to preserve its original content.");
+  }
+  if (row.providerId === "google") {
+    const message = { raw: draftMime(draft) };
+    if (sendToken && id !== undefined) {
+      await providerFetch(gmailDrafts + "/send", token, "POST", { id, message });
+      return { id };
+    }
+    const saved = await providerFetch(path, token, id === undefined ? "POST" : "PUT", { message });
+    return { id: saved.id as string };
+  }
+  const saved = await providerFetch(path, token, id === undefined ? "POST" : "PATCH", {
+    subject: draft.subject,
+    body: { contentType: "Text", content: draft.body },
+    toRecipients: draft.to.map((address) => ({ emailAddress: { address } })),
+  });
+  if (sendToken && id !== undefined) await providerFetch(path + "/send", sendToken, "POST");
+  return { id: (id ?? saved.id) as string };
+}
+
+export async function deleteDraft(row: Mailbox, token: string, id: string) {
+  if (row.providerId === "microsoft") await loadDraft(row, token, id);
+  await providerFetch(draftPath(row, id), token, "DELETE");
 }

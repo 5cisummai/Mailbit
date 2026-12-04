@@ -9,6 +9,7 @@ export type MailFolder = {
   path: string;
   icon: Component;
   emptyStatus: string;
+  emptyDescription: string;
   listLabel: string;
 };
 
@@ -19,6 +20,7 @@ export const mailFolders = {
     path: "/inbox",
     icon: Inbox,
     emptyStatus: "Your inbox is empty.",
+    emptyDescription: "New messages will appear here when they arrive.",
     listLabel: "Inbox messages",
   },
   starred: {
@@ -27,6 +29,7 @@ export const mailFolders = {
     path: "/starred",
     icon: Star,
     emptyStatus: "No starred messages.",
+    emptyDescription: "Star a message to keep it close at hand.",
     listLabel: "Starred messages",
   },
   archive: {
@@ -35,6 +38,7 @@ export const mailFolders = {
     path: "/archive",
     icon: Archive,
     emptyStatus: "Archive is empty.",
+    emptyDescription: "Messages you archive will be waiting here.",
     listLabel: "Archived messages",
   },
   sent: {
@@ -43,6 +47,7 @@ export const mailFolders = {
     path: "/sent",
     icon: Send,
     emptyStatus: "No sent messages.",
+    emptyDescription: "Messages you send will appear here.",
     listLabel: "Sent messages",
   },
   drafts: {
@@ -51,6 +56,7 @@ export const mailFolders = {
     path: "/drafts",
     icon: FileText,
     emptyStatus: "No drafts.",
+    emptyDescription: "Messages you save as drafts will appear here.",
     listLabel: "Draft messages",
   },
   all: {
@@ -59,6 +65,7 @@ export const mailFolders = {
     path: "/all",
     icon: Mail,
     emptyStatus: "No emails yet.",
+    emptyDescription: "Your messages will appear here when they arrive.",
     listLabel: "All emails",
   },
   spam: {
@@ -67,6 +74,7 @@ export const mailFolders = {
     path: "/spam",
     icon: CircleAlert,
     emptyStatus: "No spam messages.",
+    emptyDescription: "Messages marked as spam will appear here.",
     listLabel: "Spam messages",
   },
   trash: {
@@ -75,6 +83,7 @@ export const mailFolders = {
     path: "/trash",
     icon: Trash2,
     emptyStatus: "Trash is empty.",
+    emptyDescription: "Messages you move to trash will appear here.",
     listLabel: "Trash messages",
   },
 } as const satisfies Record<MailFolderId, MailFolder>;

@@ -1,0 +1,284 @@
+<script module lang="ts">
+  type DraftFields = { to: string; subject: string; body: string };
+  type DraftSession = { id?: string; fields?: DraftFields; pending?: Promise<void>; error?: string; dirty?: boolean; editable?: boolean };
+  const sessions = new Map<string, DraftSession>();
+  function sessionKey(mailboxId: string, slot: string) {
+    return JSON.stringify([getSessionToken(), mailboxId, slot]);
+  }
+</script>
+
+<script lang="ts">
+  import { onMount, tick } from "svelte";
+  import { Send, X } from "@lucide/svelte";
+  import { getSessionToken, request } from "$lib/api";
+  import { Button } from "$lib/components/ui/button";
+  import { Input } from "$lib/components/ui/input";
+  import { Textarea } from "$lib/components/ui/textarea";
+  import { extractEmail, parseRecipients, validateCompose } from "./compose";
+  import { queueSend } from "./undo-send";
+  import { playSendSound } from "./send-feedback";
+
+  let {
+    mailboxId,
+    canSend = false,
+    fromLabel = "",
+    initialTo = "",
+    initialSubject = "",
+    initialBody = "",
+    title = "New message",
+    draftId,
+    slot = "compose",
+    canSave = false,
+    ondiscard,
+    onqueued,
+    onrestore,
+  }: {
+    mailboxId: string;
+    canSend?: boolean;
+    fromLabel?: string;
+    initialTo?: string;
+    initialSubject?: string;
+    initialBody?: string;
+    title?: string;
+    draftId?: string;
+    slot?: string;
+    canSave?: boolean;
+    ondiscard?: () => void;
+    onqueued?: () => void;
+    onrestore?: () => void;
+  } = $props();
+
+  // The parent remounts this component (via `{#key}`) for each new draft, so initial values are read once.
+  // svelte-ignore state_referenced_locally
+  let to = $state(initialTo);
+  // svelte-ignore state_referenced_locally
+  let subject = $state(initialSubject);
+  // svelte-ignore state_referenced_locally
+  let body = $state(initialBody);
+  let error = $state("");
+  let errorField = $state<"to" | "subject" | "body" | null>(null);
+  let toInput: HTMLInputElement | null = $state(null);
+  let bodyInput: HTMLTextAreaElement | null = $state(null);
+  let sendButton: HTMLButtonElement | null = $state(null);
+  let ready = $state(false);
+  let editable = $state(true);
+  let session: DraftSession;
+  let original: DraftFields;
+  let key: string;
+  let finished = false;
+  const draftPath = (id?: string) => `/v1/mailboxes/${encodeURIComponent(mailboxId)}/drafts${id === undefined ? "" : "/" + encodeURIComponent(id)}`;
+  const canSubmit = $derived(ready && editable && (!draftId || canSave) && canSend && Boolean(mailboxId));
+  const fieldsDisabled = $derived(!ready || !editable);
+  const disabledReason = $derived(
+    canSend ? "" : "Sign out and sign in again to grant send access.",
+  );
+
+  onMount(() => {
+    let mounted = true;
+    key = sessionKey(mailboxId, slot);
+    if (draftId) {
+      const prefix = JSON.stringify([getSessionToken(), mailboxId]).slice(0, -1) + ",";
+      for (const [candidateKey, candidate] of sessions) {
+        if (candidate.id === draftId && candidateKey.startsWith(prefix)) {
+          key = candidateKey;
+          break;
+        }
+      }
+    }
+    session = sessions.get(key) ?? { id: draftId };
+    sessions.set(key, session);
+    void restore();
+    async function restore() {
+      try {
+        await session.pending;
+        if (!mounted) return;
+        sessions.set(key, session);
+        if (session.id && !session.dirty) {
+          const draft = await request<DraftFields & { editable: boolean }>(draftPath(session.id));
+          if (!mounted) return;
+          session.editable = draft.editable;
+          session.fields = { to: draft.to, subject: draft.subject, body: draft.body };
+        }
+        editable = session.editable ?? true;
+        if (!editable) error = "Open this draft in your mail provider to edit its original content.";
+        if (session.fields) ({ to, subject, body } = session.fields);
+        original = { to, subject, body };
+        if (session.error) error = session.error;
+        ready = true;
+        await tick();
+        if (mounted && editable) {
+          if (!to.trim()) toInput?.focus();
+          else {
+            bodyInput?.focus();
+            bodyInput?.setSelectionRange(0, 0);
+            if (bodyInput) bodyInput.scrollTop = 0;
+          }
+        }
+      } catch (cause) {
+        error = cause instanceof Error ? cause.message : "Could not load draft.";
+      }
+    }
+    return () => {
+      mounted = false;
+      if (!ready || !editable || finished) return;
+      const fields = { to, subject, body };
+      const changed = JSON.stringify(fields) !== JSON.stringify(original);
+      if (!changed && !session.dirty) return;
+      if (!session.id && !Object.values(fields).some((value) => value.trim())) {
+        sessions.delete(key);
+        return;
+      }
+      session.fields = fields;
+      session.dirty = true;
+      const recipients = parseRecipients(to).map(extractEmail);
+      if (!canSave || recipients.some((address) => !address)) {
+        session.error = canSave ? "Fix the recipient addresses to save this draft." : "Reconnect to grant permission to save drafts.";
+        return;
+      }
+      session.pending = request<{ id: string }>(draftPath(session.id), {
+        method: session.id ? "PUT" : "POST",
+        body: JSON.stringify({ ...fields, to: recipients }),
+      }).then(({ id }) => {
+        session.id = id;
+        session.dirty = false;
+        session.error = undefined;
+        window.dispatchEvent(new CustomEvent("mailbit-drafts-changed", { detail: mailboxId }));
+      }).catch((cause) => {
+        session.error = `Draft could not be saved. ${cause instanceof Error ? cause.message : ""}`;
+      });
+    };
+  });
+
+  function send() {
+    if (!canSubmit || finished) return;
+    const result = validateCompose({ to, subject, body });
+    if (!result.ok) {
+      error = result.message;
+      errorField = result.message.startsWith("Subject") ? "subject" : result.message.startsWith("Message") ? "body" : "to";
+      return;
+    }
+    error = "";
+    errorField = null;
+    const fields = { to, subject, body };
+    const token = getSessionToken();
+    const sendingMailbox = mailboxId;
+    const path = session.id ? draftPath(session.id) + "/send" : `/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/send`;
+    const restore = onrestore;
+    playSendSound();
+    const bounds = sendButton?.getBoundingClientRect();
+    if (bounds) {
+      window.dispatchEvent(new CustomEvent("mailbit-send-flight", {
+        detail: { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 },
+      }));
+    }
+    finished = true;
+    session.fields = fields;
+    session.dirty = true;
+    session.error = undefined;
+    let release!: () => void;
+    session.pending = new Promise<void>((resolve) => { release = resolve; });
+    queueSend(async () => {
+      try {
+        if (token !== getSessionToken()) throw new Error("Send canceled because mailbox access changed.");
+        await request(path, { method: "POST", body: JSON.stringify({ ...fields, to: result.recipients }) });
+        sessions.delete(key);
+        session.id = undefined;
+        session.fields = undefined;
+        session.dirty = false;
+        window.dispatchEvent(new CustomEvent("mailbit-drafts-changed", { detail: sendingMailbox }));
+        window.dispatchEvent(new CustomEvent("mailbit-message-sent", { detail: sendingMailbox }));
+      } catch (cause) {
+        session.error = cause instanceof Error ? cause.message : "Could not send message.";
+        throw cause;
+      } finally {
+        release();
+      }
+    }, () => {
+      release();
+      if (token === getSessionToken()) restore?.();
+    });
+    onqueued?.();
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.defaultPrevented) return;
+    event.preventDefault();
+    void send();
+  }
+
+  const fieldClass = "border-0 bg-transparent shadow-none focus-visible:ring-2 dark:bg-transparent";
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="flex h-full min-h-0 flex-col" onkeydown={handleKeydown}>
+  <div class="flex h-10 shrink-0 items-center justify-between gap-2 bg-background px-3">
+    <div class="flex items-center gap-2">
+      <Button variant="ghost" size="icon-sm" aria-label="Close compose" title="Close compose" onclick={() => ondiscard?.()}><X /></Button>
+      <span class="text-sm text-muted-foreground">{title}</span>
+    </div>
+    <Button bind:ref={sendButton} size="sm" disabled={!canSubmit} title={disabledReason || "Send (⌘/Ctrl+Enter)"} onclick={send}><Send /> Send</Button>
+  </div>
+
+  <div class="min-h-0 flex-1 overflow-y-auto">
+    <div class="mx-auto flex min-h-full w-full max-w-4xl flex-col p-3 sm:p-5">
+      <header class="grid gap-4 px-6 pt-6">
+        <div>
+          <label class="sr-only" for="compose-subject">Subject</label>
+          <Input
+            id="compose-subject"
+            bind:value={subject}
+            class={`${fieldClass} h-auto px-0 py-1 text-2xl font-semibold tracking-tight md:text-2xl`}
+            type="text"
+            autocomplete="off"
+            placeholder="Subject"
+            aria-invalid={errorField === "subject"}
+            aria-describedby={errorField === "subject" ? "compose-error" : undefined}
+            disabled={fieldsDisabled}
+          />
+        </div>
+        <div class="grid gap-2 text-sm">
+          {#if fromLabel}
+            <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
+              <span class="text-muted-foreground">From:</span>
+              <span class="min-w-0 break-all">{fromLabel}</span>
+            </div>
+          {/if}
+          <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
+            <label class="text-muted-foreground" for="compose-to">To:</label>
+            <Input
+              id="compose-to"
+              bind:ref={toInput}
+              bind:value={to}
+              class={`${fieldClass} h-8 px-0`}
+              type="text"
+              autocomplete="off"
+              spellcheck={false}
+              placeholder="name@example.com, another@example.com"
+              aria-invalid={errorField === "to"}
+              aria-describedby={errorField === "to" ? "compose-error" : undefined}
+              disabled={fieldsDisabled}
+            />
+          </div>
+        </div>
+        {#if error || disabledReason}
+          <p id="compose-error" class:text-destructive={!!error} class:text-muted-foreground={!error} class="text-sm" role="status">
+            {error || disabledReason}
+          </p>
+        {/if}
+      </header>
+      <section aria-label="Message body" class="flex flex-1 flex-col px-6 py-7">
+        <label class="sr-only" for="compose-body">Message</label>
+        <Textarea
+          id="compose-body"
+          bind:ref={bodyInput}
+          bind:value={body}
+          class="min-h-[240px] flex-1 resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 shadow-none focus-visible:ring-2 dark:bg-transparent"
+          placeholder="Write your message…"
+          aria-invalid={errorField === "body"}
+          aria-describedby={errorField === "body" ? "compose-error" : undefined}
+          disabled={fieldsDisabled}
+        ></Textarea>
+      </section>
+    </div>
+  </div>
+</div>

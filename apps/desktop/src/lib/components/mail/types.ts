@@ -37,6 +37,8 @@ export type Message = {
 
 export type MailLabel = { id: string; name: string };
 export type MessageAction =
+  | "read"
+  | "unread"
   | "archive"
   | "trash"
   | "star"
