@@ -2,6 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 const apiUrl = (import.meta.env.VITE_API_URL || "http://localhost:3000").replace(/\/$/, "");
+export const apiOrigin = new URL(apiUrl).origin;
 const tokenKey = "mailbit.session";
 
 export class ApiError extends Error {
@@ -13,7 +14,7 @@ export class ApiError extends Error {
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   const token = sessionStorage.getItem(tokenKey);
-  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
   if (options.body) headers.set("Content-Type", "application/json");
   let response: Response;
   try {
@@ -33,6 +34,7 @@ export async function signIn(email: string, password: string, name?: string) {
   });
   if (!result.token) throw new Error("Sign-in did not return a session.");
   sessionStorage.setItem(tokenKey, result.token);
+  window.dispatchEvent(new Event("mailbit-session-change"));
 }
 
 export async function signInWithProvider(provider: "google" | "microsoft") {
@@ -59,6 +61,7 @@ export async function signInWithProvider(provider: "google" | "microsoft") {
       });
       if (result.status === "complete" && result.token) {
         sessionStorage.setItem(tokenKey, result.token);
+        window.dispatchEvent(new Event("mailbit-session-change"));
         return;
       }
       if (popup?.closed) throw new Error("The sign-in window was closed.");
@@ -72,11 +75,19 @@ export async function signInWithProvider(provider: "google" | "microsoft") {
 }
 
 export async function signOut() {
+  const token = sessionStorage.getItem(tokenKey);
   try {
     await request("/api/auth/sign-out", { method: "POST" });
   } finally {
-    sessionStorage.removeItem(tokenKey);
+    if (sessionStorage.getItem(tokenKey) === token) {
+      sessionStorage.removeItem(tokenKey);
+      window.dispatchEvent(new Event("mailbit-session-change"));
+    }
   }
+}
+
+export function getSessionToken() {
+  return sessionStorage.getItem(tokenKey);
 }
 
 export function hasSession() {

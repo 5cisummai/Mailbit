@@ -5,6 +5,10 @@
 @custom-variant dark (&:is(.dark *));
 
 @layer base {
+	html,
+	body {
+		overscroll-behavior: none;
+	}
 	* {
 		@apply border-border outline-ring/50;
 	}
@@ -17,8 +21,9 @@
 }
 
 :root {
-
+	/* Fallbacks until ui settings apply the selected accent. */
 	--brand-primary: oklch(0.546 0 0);
+	--brand-primary-dark: oklch(0.72 0 0);
 
 	--background: #fcfcfc;
 
@@ -99,7 +104,7 @@
 
 	--popover-foreground: var(--foreground);
 
-	--primary: oklch(0.72 0 0);
+	--primary: var(--brand-primary-dark);
 
 	--primary-foreground: oklch(0.16 0 0);
 
@@ -121,7 +126,7 @@
 
 	--input: #282828;
 
-	--ring: oklch(0.72 0 0);
+	--ring: var(--brand-primary-dark);
 
 	--chart-1: oklch(0.488 0.243 264.376);
 
@@ -137,7 +142,7 @@
 
 	--sidebar-foreground: var(--foreground);
 
-	--sidebar-primary: oklch(0.72 0 0);
+	--sidebar-primary: var(--brand-primary-dark);
 
 	--sidebar-primary-foreground: oklch(0.16 0 0);
 
@@ -147,7 +152,7 @@
 
 	--sidebar-border: var(--border);
 
-	--sidebar-ring: oklch(0.72 0 0);
+	--sidebar-ring: var(--brand-primary-dark);
 }
 
 @theme inline {
@@ -230,8 +235,7 @@
 
 	--radius-4xl: calc(var(--radius) * 2.6);
 }
-/* Floating surfaces retain their own shadows and focus rings remain visible. */
-[data-slot="card"],
+/* Keep control chrome flat; cards keep their own shadow/ring edge. */
 [data-slot="input"],
 [data-slot="textarea"],
 [data-slot="select-trigger"],

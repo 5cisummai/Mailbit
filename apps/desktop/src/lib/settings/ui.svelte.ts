@@ -1,12 +1,29 @@
 import { setMode, userPrefersMode } from "mode-watcher";
 import { browser } from "$app/environment";
+import { isPortableAccountScoped, portableChanged, type PortablePatch } from "./portable";
+import {
+  isPrimaryColor,
+  loadPrimaryColor,
+  savePrimaryColor,
+  setPrimaryColorProperties,
+  type PrimaryColorId,
+} from "./primary-colors";
+
+export { primaryColorIds, primaryColors } from "./primary-colors";
+export type { PrimaryColorId } from "./primary-colors";
 
 export const mailListViews = {
   split: "Split view",
   full: "Full width",
 } as const;
 
-function preference<T extends string>(name: string, options: Record<T, string>, fallback: T) {
+function preference<T extends string>(
+  name: string,
+  options: Record<T, string>,
+  fallback: T,
+  migrate?: (raw: string) => T | null,
+  syncKey?: "mailListDensity" | "mailListAvatars",
+) {
   const storageKey = `mailbit.ui.${name}`;
   function isValid(value: unknown): value is T {
     return typeof value === "string" && Object.hasOwn(options, value);
@@ -17,6 +34,17 @@ function preference<T extends string>(name: string, options: Record<T, string>, 
       try {
         const stored = localStorage.getItem(storageKey);
         if (isValid(stored)) return stored;
+        if (stored != null && migrate) {
+          const migrated = migrate(stored);
+          if (migrated != null && isValid(migrated)) {
+            try {
+              localStorage.setItem(storageKey, migrated);
+            } catch {
+              // Keep the migrated in-memory value.
+            }
+            return migrated;
+          }
+        }
       } catch {
         // Use the default when storage is unavailable.
       }
@@ -30,18 +58,65 @@ function preference<T extends string>(name: string, options: Record<T, string>, 
     set(next: string) {
       if (!isValid(next)) return;
       value = next;
-      if (browser) {
+      if (browser && (!syncKey && name !== "mailListLabels" && name !== "mailListSnippets" || !isPortableAccountScoped())) {
         try {
           localStorage.setItem(storageKey, next);
         } catch {
           // Keep the in-memory preference.
         }
       }
+      if (syncKey) portableChanged({ [syncKey]: next } as PortablePatch);
     },
   };
 }
 
 const view = preference<keyof typeof mailListViews>("mailListView", mailListViews, "split");
+
+export const mailListDensities = {
+  comfortable: "Comfortable",
+  balanced: "Balanced",
+  compact: "Compact",
+} as const;
+
+// New key so legacy "comfortable" (single-row) can map to balanced without
+// colliding with the new two-line comfortable mode.
+const density = preference<keyof typeof mailListDensities>("mailListRowDensity", mailListDensities, "balanced", undefined, "mailListDensity");
+if (browser) {
+  try {
+    if (localStorage.getItem("mailbit.ui.mailListRowDensity") == null) {
+      const legacy = localStorage.getItem("mailbit.ui.mailListDensity");
+      const mapped = legacy === "compact" ? "compact" : legacy === "comfortable" || legacy === "balanced" ? "balanced" : null;
+      if (mapped) density.set(mapped);
+    }
+  } catch {
+    // Keep the default density.
+  }
+}
+
+export const mailListAvatarModes = {
+  always: "Always",
+  photos: "Only when they have profile pictures",
+  never: "Never",
+} as const;
+
+const avatars = preference<keyof typeof mailListAvatarModes>(
+  "mailListAvatars",
+  mailListAvatarModes,
+  "always",
+  (raw) => (raw === "true" ? "always" : raw === "false" ? "never" : null),
+  "mailListAvatars",
+);
+
+function togglePreference(name: "mailListLabels" | "mailListSnippets", fallback: boolean) {
+  const setting = preference<"true" | "false">(name, { true: "On", false: "Off" }, fallback ? "true" : "false");
+  return {
+    get checked() { return setting.value === "true"; },
+    set(checked: boolean) {
+      setting.set(checked ? "true" : "false");
+      portableChanged({ [name]: checked });
+    },
+  };
+}
 
 export const appearanceModes = {
   system: "System",
@@ -49,11 +124,52 @@ export const appearanceModes = {
   dark: "Dark",
 } as const;
 
+function initialPrimaryColor(): PrimaryColorId {
+  if (!browser) return "default";
+  try {
+    return loadPrimaryColor(localStorage);
+  } catch {
+    return "default";
+  }
+}
+
+let primaryColor = $state<PrimaryColorId>(initialPrimaryColor());
+
+export function applyPrimaryColor(id: PrimaryColorId = primaryColor) {
+  if (!browser) return;
+  setPrimaryColorProperties(document.documentElement.style, id);
+}
+
+if (browser) applyPrimaryColor();
+
 export const uiSettings = {
   get appearance() { return userPrefersMode.current; },
   setAppearance(value: string) {
-    if (value === "system" || value === "light" || value === "dark") setMode(value);
+    if (value === "system" || value === "light" || value === "dark") {
+      setMode(value);
+      portableChanged({ appearance: value });
+    }
+  },
+  get primaryColor() { return primaryColor; },
+  setPrimaryColor(value: string) {
+    if (!isPrimaryColor(value)) return;
+    primaryColor = value;
+    if (browser && !isPortableAccountScoped()) {
+      try {
+        savePrimaryColor(localStorage, value);
+      } catch {
+        // Keep the in-memory preference if storage cannot be accessed.
+      }
+    }
+    applyPrimaryColor();
+    portableChanged({ primaryColor: value });
   },
   get mailListView() { return view.value; },
   setMailListView: view.set,
+  get mailListDensity() { return density.value; },
+  setMailListDensity: density.set,
+  mailListLabels: togglePreference("mailListLabels", false),
+  mailListSnippets: togglePreference("mailListSnippets", false),
+  get mailListAvatars() { return avatars.value; },
+  setMailListAvatars: avatars.set,
 };

@@ -1,0 +1,117 @@
+export const sampleLabels = {
+  Design: "bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-200",
+  Projects: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200",
+  Personal: "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200",
+  Finance: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
+  Updates: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200",
+} as const;
+
+export type MessageLabel = keyof typeof sampleLabels;
+
+export function messageCategoryLabel(category?: string) {
+  switch (category) {
+    case "primary": return "Primary";
+    case "updates": return "Updates";
+    case "promotions": return "Promotions";
+    case "newsletters": return "Newsletters";
+    default: return undefined;
+  }
+}
+
+export type Message = {
+  id: string;
+  sender: string;
+  senderEmail?: string | null;
+  to?: string[];
+  cc?: string[];
+  replyTo?: string[];
+  subject: string;
+  preview: string;
+  html?: string;
+  receivedAt: Date;
+  unread: boolean;
+  starred?: boolean;
+  labelIds?: string[];
+  label?: MessageLabel;
+  category?: string;
+  body?: string;
+  hasAttachments?: boolean;
+  attachments?: string[];
+};
+
+export type MailLabel = { id: string; name: string };
+export type MessageAction =
+  | "archive"
+  | "trash"
+  | "star"
+  | "unstar"
+  | "snooze"
+  | "add-label"
+  | "remove-label";
+
+export type MessageEntry = { message: Message; index: number };
+export type MessageGroup = { name: string; entries: MessageEntry[] };
+
+export function groupEntriesByCategory(entries: MessageEntry[]): MessageGroup[] {
+  const categories = {
+    Primary: [],
+    Updates: [],
+    Promotions: [],
+    Newsletters: [],
+    "No label": [],
+  } satisfies Record<NonNullable<ReturnType<typeof messageCategoryLabel>> | "No label", MessageEntry[]>;
+  const groups: Record<keyof typeof categories, MessageEntry[]> = categories;
+  for (const entry of entries) {
+    groups[messageCategoryLabel(entry.message.category) ?? "No label"].push(entry);
+  }
+  return Object.entries(groups)
+    .filter(([, entries]) => entries.length > 0)
+    .map(([name, entries]) => ({ name, entries }));
+}
+
+export function hasAttachments(message: Message) {
+  return Boolean(message.hasAttachments || message.attachments?.length);
+}
+
+export function senderInitials(sender: string) {
+  const parts = sender
+    .replace(/[<>]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2);
+  const letters = parts.map((part) => [...part].find((char) => /\p{L}|\p{N}/u.test(char)) ?? "").join("");
+  return letters.toUpperCase() || "?";
+}
+
+const now = new Date();
+const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+function daysFrom(date: Date, offset: number) {
+  const result = new Date(date);
+  result.setDate(result.getDate() + offset);
+  return result;
+}
+
+const thisWeek = daysFrom(today, -((today.getDay() + 6) % 7));
+const lastWeek = daysFrom(thisWeek, -7);
+const thisMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+
+export const timeGroups = ["Today", "This week", "Last week", "Earlier this month", "Last month", "Earlier"];
+
+export function timeGroup(receivedAt: Date) {
+  if (receivedAt >= today) return "Today";
+  if (receivedAt >= thisWeek) return "This week";
+  if (receivedAt >= lastWeek) return "Last week";
+  if (receivedAt >= thisMonth) return "Earlier this month";
+  if (receivedAt >= lastMonth) return "Last month";
+  return "Earlier";
+}
+
+export function formatReceived(receivedAt: Date) {
+  return new Intl.DateTimeFormat(undefined, receivedAt >= today
+    ? { hour: "numeric", minute: "2-digit" }
+    : { month: "short", day: "numeric" }
+  ).format(receivedAt);
+}
