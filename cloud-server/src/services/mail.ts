@@ -1,0 +1,395 @@
+import { and, eq } from "drizzle-orm";
+import { account } from "../db/auth-schema";
+import { db } from "../db/client";
+import { auth } from "../lib/auth";
+import { accountReference, diagnostic, errorKind, scopeSummary } from "../lib/diagnostics";
+import { gmailHasAttachments } from "./mail-attachments";
+import { parseMailboxAddress } from "./mail-address";
+
+export type Provider = "google" | "microsoft";
+export type Mailbox = typeof account.$inferSelect & { providerId: Provider };
+export type MailFolder = "inbox" | "sent" | "drafts" | "spam" | "trash" | "archive" | "all" | "starred";
+type Message = {
+  id: string;
+  sender: string;
+  senderEmail?: string;
+  subject: string;
+  preview: string;
+  receivedAt: string;
+  unread: boolean;
+  starred: boolean;
+  hasAttachments: boolean;
+  labelIds: string[];
+  body?: string;
+  html?: string;
+};
+export type MailLabel = { id: string; name: string };
+type GmailFolderQuery = { labelIds: string } | { q: string } | { all: true };
+type MicrosoftFolderQuery = { folder: string } | { filter: string } | { all: true };
+
+const googleFolders = {
+  inbox: { labelIds: "INBOX" },
+  sent: { labelIds: "SENT" },
+  drafts: { labelIds: "DRAFT" },
+  spam: { labelIds: "SPAM" },
+  trash: { labelIds: "TRASH" },
+  archive: { q: "in:archive" },
+  all: { all: true },
+  starred: { labelIds: "STARRED" },
+} as const satisfies Record<MailFolder, GmailFolderQuery>;
+
+const microsoftFolders = {
+  inbox: { folder: "inbox" },
+  sent: { folder: "sentitems" },
+  drafts: { folder: "drafts" },
+  spam: { folder: "junkemail" },
+  trash: { folder: "deleteditems" },
+  archive: { folder: "archive" },
+  all: { all: true },
+  starred: { filter: "flag/flagStatus eq 'flagged'" },
+} as const satisfies Record<MailFolder, MicrosoftFolderQuery>;
+
+export function parseMailFolder(value: string | undefined): MailFolder {
+  switch (value) {
+    case undefined:
+    case "":
+    case "inbox":
+      return "inbox";
+    case "sent":
+    case "drafts":
+    case "spam":
+    case "trash":
+    case "archive":
+    case "all":
+    case "starred":
+      return value;
+    default:
+      throw new MailError(400, "Unsupported folder.");
+  }
+}
+
+export class MailError extends Error { constructor(public status: number, message: string) { super(message); } }
+export function validId(id: string) { return id.length > 0 && id.length <= 512 && id !== "." && id !== ".." && !/[\x00-\x1f]/.test(id); }
+export function hasReadAccess(row: Mailbox) {
+  const scopes = (row.scope ?? "").split(/[ ,]+/).map((scope) => scope.toLowerCase());
+  return row.providerId === "google"
+    ? scopes.some((scope) => ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.modify", "https://mail.google.com/"].includes(scope))
+    : scopes.some((scope) => ["mail.read", "mail.readwrite", "https://graph.microsoft.com/mail.read", "https://graph.microsoft.com/mail.readwrite"].includes(scope));
+}
+export type Capability = "read" | "modify" | "send";
+
+export function hasCapability(row: Mailbox, capability: Capability) {
+  if (capability === "read") return hasReadAccess(row);
+  const scopes = (row.scope ?? "").toLowerCase().split(/[ ,]+/);
+  if (row.providerId === "google") {
+    if (scopes.includes("https://mail.google.com/")) return true;
+    if (capability === "modify") return scopes.includes("https://www.googleapis.com/auth/gmail.modify");
+    return scopes.includes("https://www.googleapis.com/auth/gmail.send");
+  }
+  const required = capability === "modify" ? "mail.readwrite" : "mail.send";
+  return scopes.includes(required) || scopes.includes("https://graph.microsoft.com/" + required);
+}
+
+export async function ownedMailbox(userId: string, id: string): Promise<Mailbox> {
+  const [row] = await db.select().from(account).where(and(eq(account.id, id), eq(account.userId, userId)));
+  if (!row || (row.providerId !== "google" && row.providerId !== "microsoft")) throw new MailError(404, "Mailbox not found.");
+  return row as Mailbox;
+}
+export async function providerToken(row: Mailbox, headers: Headers, capability: Capability = "read") {
+  if (!hasCapability(row, capability)) {
+    diagnostic("mailbox.permission_denied", {
+      provider: row.providerId,
+      account: accountReference(row.id),
+      capability,
+      ...scopeSummary(row.scope),
+      source: "stored_scopes",
+    });
+    throw new MailError(403, "Reconnect this account to grant mailbox access.");
+  }
+  try {
+    const result = await auth.api.getAccessToken({ body: { accountId: row.id }, headers });
+    if (!result.accessToken) throw new Error();
+    if (capability !== "read") {
+      diagnostic("mailbox.token_available", {
+        provider: row.providerId,
+        account: accountReference(row.id),
+        capability,
+        ...scopeSummary(row.scope),
+        scopeSource: "stored_scopes",
+      });
+    }
+    return result.accessToken;
+  } catch (error) {
+    diagnostic("mailbox.token_failed", {
+      provider: row.providerId,
+      account: accountReference(row.id),
+      capability,
+      reason: errorKind(error),
+    });
+    throw new MailError(401, "Mailbox authorization expired. Sign in again to reconnect.");
+  }
+}
+async function providerFetch(url: string, token: string, method = "GET", body?: unknown): Promise<any> {
+  const host = new URL(url).hostname;
+  const provider = host === "gmail.googleapis.com" ? "google" : host === "graph.microsoft.com" ? "microsoft" : "other";
+  let response: Response;
+  try {
+    response = await fetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(20_000) });
+  } catch (error) {
+    diagnostic("provider.request_failed", { provider, method, reason: errorKind(error) });
+    throw error;
+  }
+  if (!response.ok) {
+    diagnostic("provider.request_rejected", { provider, method, status: response.status });
+    throw new MailError(response.status === 401 ? 401 : response.status === 403 ? 403 : 502, response.status === 403 ? "The provider denied mailbox access. Check permissions and reconnect." : "The mail provider could not load messages.");
+  }
+  if (response.status === 204 || response.status === 202) return;
+  return response.json();
+}
+const gmailBase = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+const graphBase = "https://graph.microsoft.com/v1.0/me/messages";
+function decode(value: string) { try { return Buffer.from(value, "base64url").toString("utf8"); } catch { return ""; } }
+const gmailSystemLabels = new Set([
+  "INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "UNREAD", "STARRED", "IMPORTANT", "CHAT",
+  "CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS",
+]);
+
+function gmailMessage(data: any, includeBody: boolean): Message {
+  const headers = new Map<string, string>((data.payload?.headers ?? []).map((h: any) => [String(h.name).toLowerCase(), String(h.value)]));
+  const labelIds: string[] = (data.labelIds ?? []).map(String);
+  const sender = parseMailboxAddress(headers.get("from") ?? "");
+  const message: Message = {
+    id: data.id,
+    sender: sender.name,
+    senderEmail: sender.email,
+    subject: headers.get("subject") ?? "(No subject)",
+    preview: data.snippet ?? "",
+    receivedAt: new Date(Number(data.internalDate) || 0).toISOString(),
+    unread: labelIds.includes("UNREAD"),
+    starred: labelIds.includes("STARRED"),
+    hasAttachments: gmailHasAttachments(data.payload),
+    labelIds: labelIds.filter((id) => !gmailSystemLabels.has(id)),
+  };
+  if (includeBody) {
+    const visit = (part: any) => { if (part?.body?.data) { if (part.mimeType === "text/plain" && !message.body) message.body = decode(part.body.data); if (part.mimeType === "text/html" && !message.html) message.html = decode(part.body.data); } for (const child of part?.parts ?? []) visit(child); };
+    visit(data.payload);
+  }
+  return message;
+}
+function graphMessage(data: any, includeBody: boolean): Message {
+  const from = data.from?.emailAddress;
+  const categories = Array.isArray(data.categories) ? data.categories.map(String) : [];
+  const message: Message = {
+    id: data.id,
+    sender: from?.name || from?.address || "Unknown sender",
+    senderEmail: typeof from?.address === "string" && from.address.trim() ? from.address.trim() : undefined,
+    subject: data.subject || "(No subject)",
+    preview: data.bodyPreview ?? "",
+    receivedAt: data.receivedDateTime,
+    unread: !data.isRead,
+    starred: data.flag?.flagStatus === "flagged",
+    hasAttachments: data.hasAttachments === true,
+    labelIds: categories,
+  };
+  if (includeBody && data.body?.content) { if (data.body.contentType?.toLowerCase() === "html") message.html = data.body.content; else message.body = data.body.content; }
+  return message;
+}
+export async function loadMessage(row: Mailbox, token: string, id: string, full = false): Promise<Message> {
+  if (!validId(id)) throw new MailError(400, "Invalid message ID.");
+  if (row.providerId === "google") {
+    // Metadata responses omit MIME parts, so attachment detection needs the full structure.
+    const params = new URLSearchParams({ format: "full" });
+    return gmailMessage(await providerFetch(`${gmailBase}/${encodeURIComponent(id)}?${params}`, token), full);
+  }
+  const fields = "id,subject,from,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories" + (full ? ",body" : "");
+  return graphMessage(await providerFetch(`${graphBase}/${encodeURIComponent(id)}?$select=${fields}`, token), full);
+}
+export async function listMessages(row: Mailbox, token: string, requested: number, cursor?: string, folder: MailFolder = "inbox") {
+  if (row.providerId === "google") {
+    const params = new URLSearchParams({ maxResults: String(requested) });
+    const query = googleFolders[folder];
+    if ("labelIds" in query) params.set("labelIds", query.labelIds);
+    else if ("q" in query) params.set("q", query.q);
+    if (cursor) params.set("pageToken", cursor);
+    const result = await providerFetch(`${gmailBase}?${params}`, token);
+    const messages = await Promise.all((result.messages ?? []).map((item: any) => loadMessage(row, token, item.id)));
+    return { messages, nextCursor: result.nextPageToken ?? null };
+  }
+  const params = new URLSearchParams({ "$top": String(requested), "$select": "id,subject,from,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories", "$orderby": "receivedDateTime desc" });
+  if (cursor) {
+    try {
+      const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+      if (value && typeof value.skiptoken === "string" && value.skiptoken.length <= 3000) params.set("$skiptoken", value.skiptoken);
+      else if (value && typeof value.skip === "string" && /^\d{1,10}$/.test(value.skip)) params.set("$skip", value.skip);
+      else throw new Error();
+    } catch { throw new MailError(400, "Invalid cursor."); }
+  }
+  const graphQuery = microsoftFolders[folder];
+  if ("filter" in graphQuery) params.set("$filter", graphQuery.filter);
+  const listUrl = "folder" in graphQuery
+    ? `https://graph.microsoft.com/v1.0/me/mailFolders/${graphQuery.folder}/messages?${params}`
+    : `https://graph.microsoft.com/v1.0/me/messages?${params}`;
+  const result = await providerFetch(listUrl, token);
+  const nextUrl = result["@odata.nextLink"] ? new URL(result["@odata.nextLink"]) : null;
+  const skiptoken = nextUrl?.searchParams.get("$skiptoken");
+  const skip = nextUrl?.searchParams.get("$skip");
+  const nextCursor = skiptoken ? Buffer.from(JSON.stringify({ skiptoken })).toString("base64url") : skip ? Buffer.from(JSON.stringify({ skip })).toString("base64url") : null;
+  return { messages: (result.value ?? []).map((item: any) => graphMessage(item, false)), nextCursor };
+}
+
+export type MessageAction =
+  | "read"
+  | "unread"
+  | "archive"
+  | "trash"
+  | "star"
+  | "unstar"
+  | "snooze"
+  | "add-label"
+  | "remove-label";
+
+export type MessageActionOptions = {
+  until?: string;
+  labelId?: string;
+};
+
+function validLabelId(labelId: string) {
+  return labelId.length > 0 && labelId.length <= 256 && !/[\x00-\x1f]/.test(labelId);
+}
+
+function validSnoozeUntil(until: string) {
+  if (!until || until.length > 40) return false;
+  const date = new Date(until);
+  return !Number.isNaN(+date) && date.getTime() > Date.now() - 60_000;
+}
+
+export async function listLabels(row: Mailbox, token: string): Promise<MailLabel[]> {
+  if (row.providerId === "google") {
+    const result = await providerFetch("https://gmail.googleapis.com/gmail/v1/users/me/labels", token);
+    return (result.labels ?? [])
+      .filter((label: any) => label?.type === "user" && typeof label.id === "string" && typeof label.name === "string")
+      .map((label: any) => ({ id: label.id, name: label.name }))
+      .sort((a: MailLabel, b: MailLabel) => a.name.localeCompare(b.name));
+  }
+  try {
+    const result = await providerFetch("https://graph.microsoft.com/v1.0/me/outlook/masterCategories", token);
+    return (result.value ?? [])
+      .filter((label: any) => typeof label?.displayName === "string" && label.displayName.trim())
+      .map((label: any) => ({ id: label.displayName, name: label.displayName }))
+      .sort((a: MailLabel, b: MailLabel) => a.name.localeCompare(b.name));
+  } catch (error) {
+    // Personal Microsoft accounts often deny masterCategories under Mail.Read.
+    if (error instanceof MailError && (error.status === 403 || error.status === 404)) return [];
+    throw error;
+  }
+}
+
+export async function changeMessage(row: Mailbox, token: string, id: string, action: MessageAction, options: MessageActionOptions = {}) {
+  if (!validId(id)) throw new MailError(400, "Invalid message ID.");
+  const path = (row.providerId === "google" ? gmailBase : graphBase) + "/" + encodeURIComponent(id);
+  if (action === "snooze") {
+    if (!options.until || !validSnoozeUntil(options.until)) throw new MailError(400, "Provide a future snooze time.");
+    if (row.providerId === "google") throw new MailError(400, "Snooze isn’t available for Gmail accounts yet.");
+    const due = new Date(options.until).toISOString().replace(/\.\d{3}Z$/, "");
+    await providerFetch(path, token, "PATCH", {
+      flag: {
+        flagStatus: "flagged",
+        startDateTime: { dateTime: due, timeZone: "UTC" },
+        dueDateTime: { dateTime: due, timeZone: "UTC" },
+      },
+    });
+    return;
+  }
+  if (action === "add-label" || action === "remove-label") {
+    if (!options.labelId || !validLabelId(options.labelId)) throw new MailError(400, "Provide a label ID.");
+    if (row.providerId === "google") {
+      if (gmailSystemLabels.has(options.labelId)) throw new MailError(400, "System labels can’t be applied this way.");
+      await providerFetch(path + "/modify", token, "POST", action === "add-label"
+        ? { addLabelIds: [options.labelId] }
+        : { removeLabelIds: [options.labelId] });
+      return;
+    }
+    const current = await loadMessage(row, token, id, false);
+    const next = action === "add-label"
+      ? [...new Set([...current.labelIds, options.labelId])]
+      : current.labelIds.filter((label) => label !== options.labelId);
+    await providerFetch(path, token, "PATCH", { categories: next });
+    return;
+  }
+  type BasicAction = Exclude<MessageAction, "snooze" | "add-label" | "remove-label">;
+  const basic = action as BasicAction;
+  if (row.providerId === "google") {
+    switch (basic) {
+      case "trash":
+        await providerFetch(path + "/trash", token, "POST", {});
+        return;
+      case "star":
+        await providerFetch(path + "/modify", token, "POST", { addLabelIds: ["STARRED"] });
+        return;
+      case "unstar":
+        await providerFetch(path + "/modify", token, "POST", { removeLabelIds: ["STARRED"] });
+        return;
+      case "unread":
+        await providerFetch(path + "/modify", token, "POST", { addLabelIds: ["UNREAD"] });
+        return;
+      case "read":
+        await providerFetch(path + "/modify", token, "POST", { removeLabelIds: ["UNREAD"] });
+        return;
+      case "archive":
+        await providerFetch(path + "/modify", token, "POST", { removeLabelIds: ["INBOX"] });
+        return;
+      default: {
+        const _exhaustive: never = basic;
+        void _exhaustive;
+        throw new MailError(400, "Unsupported action.");
+      }
+    }
+  }
+  switch (basic) {
+    case "archive":
+    case "trash":
+      await providerFetch(path + "/move", token, "POST", { destinationId: basic === "archive" ? "archive" : "deleteditems" });
+      return;
+    case "star":
+      await providerFetch(path, token, "PATCH", { flag: { flagStatus: "flagged" } });
+      return;
+    case "unstar":
+      await providerFetch(path, token, "PATCH", { flag: { flagStatus: "notFlagged" } });
+      return;
+    case "read":
+    case "unread":
+      await providerFetch(path, token, "PATCH", { isRead: basic === "read" });
+      return;
+    default: {
+      const _exhaustive: never = basic;
+      void _exhaustive;
+      throw new MailError(400, "Unsupported action.");
+    }
+  }
+}
+
+export async function sendMessage(row: Mailbox, token: string, draft: { to: string[]; subject: string; body: string }) {
+  if (row.providerId === "microsoft") {
+    await providerFetch("https://graph.microsoft.com/v1.0/me/sendMail", token, "POST", {
+      message: {
+        subject: draft.subject,
+        body: { contentType: "Text", content: draft.body },
+        toRecipients: draft.to.map((address) => ({ emailAddress: { address } })),
+      },
+    });
+    return;
+  }
+  const encodedSubject = Array.from(draft.subject.matchAll(/.{1,10}/gu), ([part]) =>
+    "=?UTF-8?B?" + Buffer.from(part).toString("base64") + "?=").join("\r\n ");
+  const encodedBody = Buffer.from(draft.body).toString("base64").match(/.{1,76}/g)?.join("\r\n") ?? "";
+  const mime = [
+    "To: " + draft.to.join(",\r\n "),
+    "Subject: " + encodedSubject,
+    "MIME-Version: 1.0",
+    "Content-Type: text/plain; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    encodedBody,
+  ].join("\r\n");
+  await providerFetch(gmailBase + "/send", token, "POST", { raw: Buffer.from(mime).toString("base64url") });
+}

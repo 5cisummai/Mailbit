@@ -65,9 +65,30 @@ both organizational directories and personal Microsoft accounts. Add
 For other environments, register the callback URLs using the corresponding
 `BETTER_AUTH_URL`.
 
-Start sign-in with Better Auth's `signIn.social({ provider })` or
-`POST /api/auth/sign-in/social`. These sign-ins request identity scopes.
-Mailbox access requires separate authorization.
+Sign-in requests mailbox read/write and send access (`gmail.modify` + `gmail.send`,
+or `Mail.ReadWrite` + `Mail.Send`), Google contact photos (`contacts.readonly`), and
+offline access, in addition to identity scopes. Enable the Gmail API and People API in
+the Google Cloud project. New Google apps in testing mode only work for configured test
+users; restricted scopes can require Google verification before broader release.
+Microsoft organization policies can require administrator consent.
+Users who signed in before these scopes were added must sign out and sign in again to
+grant them.
+
+### Permission diagnostics
+
+The server writes structured JSON diagnostics for desktop OAuth flows, stored mailbox
+capabilities, rejected provider requests, and mailbox actions. `oauth.authorization_started`
+shows the requested scopes; `mailbox.capabilities` shows the scopes stored for an
+account and the capabilities Mailbit derives from them. Stored scopes are not proof of
+the current provider token's permissions. Account references are pseudonymous and change
+on each server restart. These diagnostics omit tokens, message content, email addresses, URLs, and
+provider error descriptions. Set `MAILBIT_DIAGNOSTICS=false` to turn these diagnostics
+off. Restart or redeploy the server for code and environment changes to take effect.
+
+Better Auth encrypts newly stored access and refresh tokens with `BETTER_AUTH_SECRET`.
+Keep that secret stable and back it up securely: changing it without a token migration
+makes encrypted provider tokens unreadable. Existing plaintext tokens are not migrated
+by enabling this option; reauthorization replaces them as provider tokens are issued.
 
 ## Desktop connection
 
@@ -77,5 +98,108 @@ the API. Tauri's local application origins are also trusted. The desktop uses
 Better Auth bearer sessions. Google and Microsoft sign-in open the system browser
 and exchange the result for a desktop session through a short-lived, single-use
 handoff. The handoff is stored in server memory, so desktop sign-in requests must
-reach the same server process for the duration of the flow. Mailbox endpoints
-are placeholders and return HTTP 501.
+reach the same server process for the duration of the flow. The inbox lists and reads
+messages for the signed-in provider. The desktop UI currently exposes inbox reading. The API also supports connecting
+accounts and requesting additional permissions, changing messages, and sending mail. Run `bun test tests/mailboxes.test.ts` against a
+local test database to verify the mailbox routes.
+
+### Mailbox API
+
+#### Default categorization
+
+Apply migrations before starting the API and worker. Use an AI Gateway project
+with Gateway-managed provider credentials (no BYOK). Run
+`bun src/probe-categorization.ts` to compare Jev and d1.2 on synthetic emails.
+The probe and worker use the AI SDK's built-in Gateway authentication.
+For local OIDC, the SDK can use a Vercel CLI-linked project to resolve and
+refresh development credentials. No manual token export is needed.
+The worker defaults to `typesafe-ai/jev`; `CATEGORIZATION_MODEL` can override it
+with another model that meets both privacy requirements.
+Run `bun src/categorization-worker.ts` alongside the API with the same database.
+Both ZDR and no prompt training are required
+for every decision; there is no fallback to a less restrictive request.
+
+`POST /v1/mailboxes/:mailboxId/categorization` enables categorization and queues
+up to 200 recent inbox messages. `GET` on the same path returns progress.
+`DELETE` stops categorization, removes incomplete summaries and leases, and
+retains completed categories. A later `POST` can enable it again. A model
+request already in flight cannot be recalled, but its result will not be saved
+after the stop.
+Message lists and message details include `category` for completed
+classifications. Inbox lists queue unseen messages for enabled mailboxes.
+
+`PUT /v1/mailboxes/:mailboxId/messages/:messageId/category` requires a Mailbit
+session and an owned mailbox. Send `application/json` with exactly one field,
+for example `{"category":"uncategorized"}`. Allowed values are `primary`,
+`updates`, `promotions`, `newsletters`, and `uncategorized`. A successful
+response is `200` with `{"category":"uncategorized"}`. The message ID is
+validated but is not checked with the provider; no provider permission or
+network request is required for the correction. The last saved manual choice
+wins, including after stopping or restarting the worker and across taxonomy
+versions. It cancels queued work; an in-flight model request cannot be
+recalled, but its result cannot replace the choice. Manual categories count as
+completed in the categorization status. Mailbit does not modify the source
+mailbox.
+
+Remote images use the authenticated `POST /v1/remote-images/sign` endpoint.
+See the [remote image proxy configuration](../remote-proxy/README.md) for
+the Cloudflare Worker origin, shared signing secret, and CORS origins.
+
+### User settings API
+
+Apply the Drizzle migrations with `bun run db:migrate` before using this API.
+The settings table is owned by the Mailbit user and is deleted with that user.
+Use a Mailbit session for `GET /v1/settings` and `PATCH /v1/settings`.
+Both return `{ "settings": { ... } }` with `Cache-Control: no-store`. A new
+user receives an empty settings object; absent keys mean no synced choice has
+been saved, not an instruction to overwrite a device's existing preference.
+
+PATCH requires `application/json` and a nonempty object of allowed settings.
+Unknown keys and invalid values reject the entire request. Only provided keys
+change; concurrent writes to different keys are preserved, while the last
+database write wins for the same key. Supported keys and values are:
+
+- `appearance`: `system`, `light`, `dark`
+- `primaryColor`: `default`, `violet`, `blue`, `teal`, `green`, `orange`, `rose`
+- `mailListDensity`: `comfortable`, `balanced`, `compact`
+- `mailListLabels`, `mailListSnippets`, `plainTextReading`: booleans
+- `mailListAvatars`: `always`, `photos`, `never`
+- `readingTextSize`: `small`, `normal`, `large`
+- `markRead`: `opening`, `manual`
+
+For example, `PATCH /v1/settings` with `{"appearance":"dark"}` updates only
+appearance. Layout and privacy settings, mailbox data, and credentials are not
+accepted. The desktop client caches portable choices per authenticated user,
+retains pending edits while offline, and retries after connectivity returns.
+Unowned legacy local preferences are not automatically uploaded or attributed
+to a newly signed-in user; device-local layout and privacy choices remain local.
+Run `bun test tests/settings.test.ts` against a migrated test database.
+
+### Mailbox endpoints
+
+Use a Mailbit bearer session. `GET /v1/mailboxes` lists the current user's Google
+and Microsoft accounts; `GET /v1/mailboxes/:mailboxId` returns one owned account
+or 404. Each contains `id`, `provider`, `email`, `connected`, `canRead`,
+`canModify`, and `canSend`. The email is retrieved from the provider and is null
+if unavailable; it is never inferred from the Mailbit user's email. These
+responses are not cacheable and never include provider credentials. `connected`
+means the stored grant includes mail read access, not that the provider token
+has been verified recently. Capability flags also reflect stored scopes, which
+can be stale or revoked. Message list and detail routes are under
+`/v1/mailboxes/:mailboxId/messages`.
+
+There is no mailbox disconnect endpoint. Safe disconnect requires provider
+revocation/unlink behavior and safeguards for accounts used to sign in.
+
+To connect a provider or grant another permission, start the existing desktop browser
+handoff with `POST /api/auth/desktop/create` and a JSON body with `provider` and
+`permission` (`read`, `modify`, or `send`). Open the returned URL and poll using
+the returned ID and secret. A successful link returns `status: "complete"` and
+keeps the original app session. Better Auth applies its existing account linking
+rules, including matching email addresses for newly linked accounts.
+
+- `PATCH /v1/mailboxes/:mailboxId/messages/:messageId` accepts `{ "action": "read" }`.
+  Supported actions are `read`, `unread`, `archive`, and `trash`.
+- `POST /v1/mailboxes/:mailboxId/messages/send` accepts `to` (an array of email
+  addresses), `subject`, and `body` (plain text). A 202 response means the
+  provider accepted the request.

@@ -3,6 +3,8 @@ import { cors } from "hono/cors";
 import { desktopAuth, handleAuth } from "./routes/desktop-auth";
 import { sessionMiddleware } from "./middleware/session";
 import mailboxes from "./routes/v1/mailboxes";
+import remoteImages from "./routes/v1/remote-images";
+import settings from "./routes/v1/settings";
 import type { AppEnv } from "./types/context";
 
 const app = new Hono<AppEnv>();
@@ -33,6 +35,8 @@ app.use(
   }),
 );
 app.route("/v1/mailboxes", mailboxes);
+app.route("/v1/remote-images", remoteImages);
+app.route("/v1/settings", settings);
 
 app.get("/health", (c) => c.json({ status: "ok" }));
 

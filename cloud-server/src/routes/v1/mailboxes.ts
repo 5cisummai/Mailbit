@@ -1,37 +1,196 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { eq } from "drizzle-orm";
+import { account } from "../../db/auth-schema";
+import { db } from "../../db/client";
+import { accountReference, diagnostic, errorKind } from "../../lib/diagnostics";
+import { MailError, validId, ownedMailbox, providerToken, loadMessage, listMessages, listLabels, changeMessage, sendMessage, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
+import { mailboxDetails } from "../../services/mailbox-details";
+import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
+import { beginCategorization, categorizationStatus, categoryResults, enqueue, isCategorizationGenerationCurrent, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
+import { categories, type Category, type Summary } from "../../services/categorization";
 import { sessionMiddleware } from "../../middleware/session";
 import type { AppEnv } from "../../types/context";
 
 const mailboxes = new Hono<AppEnv>();
-
 mailboxes.use("*", sessionMiddleware, async (c, next) => {
   c.header("Cache-Control", "no-store");
-
-  if (!c.get("session")) {
-    return c.json({ error: { code: "UNAUTHORIZED" } }, 401);
-  }
-
+  if (!c.get("session")) return c.json({ message: "Unauthorized." }, 401);
   await next();
 });
-
-mailboxes.get("/", (c) => {
-  // TODO: List the current user's connected mailboxes and connection statuses.
-  return c.json({ error: { code: "NOT_IMPLEMENTED" } }, 501);
+mailboxes.onError((error, c) => {
+  if (error instanceof MailError) return c.json({ message: error.message }, error.status as 400 | 401 | 403 | 404 | 502);
+  console.error("Mailbox request failed", error.name);
+  return c.json({ message: "Could not reach the mail provider." }, 502);
+});
+mailboxes.get("/", async (c) => {
+  const rows = await db.select().from(account).where(eq(account.userId, c.get("session")!.user.id));
+  const supported = rows.filter((row): row is Mailbox => row.providerId === "google" || row.providerId === "microsoft");
+  return c.json({ mailboxes: await Promise.all(supported.map((row) => mailboxDetails(row, c.req.raw.headers))) });
+});
+mailboxes.get("/:mailboxId", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  return c.json({ mailbox: await mailboxDetails(row, c.req.raw.headers) });
+});
+mailboxes.get("/:mailboxId/categorization", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  return c.json(await categorizationStatus(row.id));
+});
+mailboxes.post("/:mailboxId/categorization", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const generation = await beginCategorization(row.id);
+  if (!generation) return c.json(await categorizationStatus(row.id), 202);
+  try {
+    const token = await providerToken(row, c.req.raw.headers);
+    const summaries: Summary[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 4; page++) {
+      if (!(await isCategorizationGenerationCurrent(row.id, generation))) break;
+      const result = await listMessages(row, token, 50, cursor);
+      summaries.push(...result.messages);
+      if (!result.nextCursor || result.nextCursor === cursor) break;
+      cursor = result.nextCursor;
+    }
+    await enqueue(row.id, summaries.slice(0, 200), generation);
+  } catch (error) {
+    await stopCategorization(row.id, generation);
+    throw error;
+  }
+  return c.json(await categorizationStatus(row.id), 202);
+});
+mailboxes.delete("/:mailboxId/categorization", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  await stopCategorization(row.id);
+  return c.json(await categorizationStatus(row.id));
+});
+mailboxes.get("/:mailboxId/messages", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const token = await providerToken(row, c.req.raw.headers);
+  const requested = Number(c.req.query("limit") ?? 30);
+  if (!Number.isInteger(requested) || requested < 1 || requested > 50) throw new MailError(400, "Limit must be between 1 and 50.");
+  const cursor = c.req.query("cursor");
+  if (cursor && (cursor.length > 4096 || /[\x00-\x1f]/.test(cursor))) throw new MailError(400, "Invalid cursor.");
+  const folder = parseMailFolder(c.req.query("folder"));
+  const page = await listMessages(row, token, requested, cursor, folder);
+  try {
+    const [categories] = await Promise.all([
+      categoryResults(row.id, page.messages.map((message: Summary) => message.id)),
+      folder === "inbox" ? enqueue(row.id, page.messages) : Promise.resolve(),
+    ]);
+    return c.json({ ...page, messages: page.messages.map((message: Summary) => {
+      const category = categories.get(message.id);
+      return category ? { ...message, category } : message;
+    }) });
+  } catch {
+    console.error("Could not load inbox categories");
+    return c.json(page);
+  }
+});
+mailboxes.get("/:mailboxId/messages/:messageId", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const token = await providerToken(row, c.req.raw.headers);
+  const message = await loadMessage(row, token, c.req.param("messageId"), true);
+  try {
+    const category = (await categoryResults(row.id, [message.id])).get(message.id);
+    return c.json({ message: category ? { ...message, category } : message });
+  } catch {
+    console.error("Could not load message category");
+    return c.json({ message });
+  }
+});
+mailboxes.put("/:mailboxId/messages/:messageId/category", bodyLimit({
+  maxSize: 4096, onError: (c) => c.json({ message: "Payload too large." }, 413),
+}), async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const id = c.req.param("messageId");
+  if (!validId(id)) throw new MailError(400, "Invalid message ID.");
+  if (c.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
+    return c.json({ message: "Expected application/json." }, 415);
+  }
+  const body: unknown = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).length !== 1 || !Object.hasOwn(body, "category") ||
+      typeof (body as { category?: unknown }).category !== "string" ||
+      !Object.hasOwn(categories, (body as { category: string }).category)) {
+    throw new MailError(400, "Provide a supported category.");
+  }
+  const category = (body as { category: Category }).category;
+  await setManualCategory(row.id, id, category);
+  return c.json({ category });
+});
+mailboxes.get("/:mailboxId/messages/:messageId/sender-photo", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const id = c.req.param("messageId");
+  if (!validId(id)) throw new MailError(400, "Invalid message ID.");
+  if (row.providerId !== "microsoft" && row.providerId !== "google") return c.json({ photo: null });
+  const token = await providerToken(row, c.req.raw.headers);
+  if (row.providerId === "google") {
+    // Stored account.scope can lag the live token; always attempt and soft-fail.
+    return c.json({ photo: await googleSenderPhoto(token, id, true) });
+  }
+  return c.json({ photo: await microsoftSenderPhoto(token, id) });
+});
+mailboxes.post("/:mailboxId/messages/batch-get", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const body = await c.req.json().catch(() => null);
+  if (!Array.isArray(body?.ids) || body.ids.length < 1 || body.ids.length > 20 || body.ids.some((id: unknown) => typeof id !== "string" || !validId(id))) throw new MailError(400, "Provide between 1 and 20 message IDs.");
+  const token = await providerToken(row, c.req.raw.headers);
+  const results = await Promise.all(body.ids.map(async (id: string) => { try { return { id, message: await loadMessage(row, token, id, true) }; } catch { return { id, error: "Could not load message." }; } }));
+  try {
+    const categories = await categoryResults(row.id, body.ids);
+    return c.json({ results: results.map((result) => {
+      const category = categories.get(result.id);
+      return result.message && category ? { ...result, message: { ...result.message, category } } : result;
+    }) });
+  } catch {
+    console.error("Could not load message categories");
+  }
+  return c.json({ results });
+});
+mailboxes.get("/:mailboxId/labels", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const token = await providerToken(row, c.req.raw.headers);
+  return c.json({ labels: await listLabels(row, token) });
+});
+mailboxes.patch("/:mailboxId/messages/:messageId", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const id = c.req.param("messageId");
+  const body = await c.req.json().catch(() => ({})) ?? {};
+  const action = body.action as MessageAction | undefined;
+  const supported: MessageAction[] = ["read", "unread", "archive", "trash", "star", "unstar", "snooze", "add-label", "remove-label"];
+  if (!validId(id) || !action || !supported.includes(action)) {
+    throw new MailError(400, "Provide a message ID and a supported action.");
+  }
+  const context = { provider: row.providerId, account: accountReference(row.id), action };
+  diagnostic("mailbox.action_started", context);
+  try {
+    const token = await providerToken(row, c.req.raw.headers, "modify");
+    await changeMessage(row, token, id, action, { until: body.until, labelId: body.labelId });
+  } catch (error) {
+    diagnostic("mailbox.action_failed", {
+      ...context,
+      status: error instanceof MailError ? error.status : null,
+      reason: error instanceof MailError ? "mail_error" : errorKind(error),
+    });
+    throw error;
+  }
+  diagnostic("mailbox.action_completed", context);
+  return c.body(null, 204);
 });
 
-mailboxes.get("/:mailboxId/messages", (c) => {
-  // TODO: Verify mailbox ownership, validate cursor and limit, and return a normalized inbox page.
-  return c.json({ error: { code: "NOT_IMPLEMENTED" } }, 501);
-});
-
-mailboxes.get("/:mailboxId/messages/:messageId", (c) => {
-  // TODO: Verify mailbox ownership and fetch the normalized message body on demand without persisting it.
-  return c.json({ error: { code: "NOT_IMPLEMENTED" } }, 501);
-});
-
-mailboxes.post("/:mailboxId/messages/batch-get", (c) => {
-  // TODO: Verify mailbox ownership, accept up to 20 message IDs, and return a result for each ID.
-  return c.json({ error: { code: "NOT_IMPLEMENTED" } }, 501);
+mailboxes.post("/:mailboxId/messages/send", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const { to, subject, body } = await c.req.json().catch(() => ({})) ?? {};
+  const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
+  if (!Array.isArray(to) || to.length < 1 || to.length > 25 ||
+    to.some((address) => typeof address !== "string" || address.length > 254 || /\s/.test(address) || !email.test(address)) ||
+    typeof subject !== "string" || subject.length > 250 || /[\x00-\x1f]/.test(subject) ||
+    typeof body !== "string" || body.length > 100_000) {
+    throw new MailError(400, "Provide valid recipients, subject, and plain text body.");
+  }
+  const token = await providerToken(row, c.req.raw.headers, "send");
+  await sendMessage(row, token, { to, subject, body });
+  return c.body(null, 202);
 });
 
 export default mailboxes;

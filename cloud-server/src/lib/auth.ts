@@ -17,6 +17,8 @@ export const auth = betterAuth({
     schema,
   }),
   plugins: [bearer()],
+  disabledPaths: ["/get-access-token", "/refresh-token"],
+  account: { encryptOAuthTokens: true },
   emailAndPassword: {
     enabled: true,
   },
@@ -25,7 +27,14 @@ export const auth = betterAuth({
       ? {
           clientId: GOOGLE_CLIENT_ID,
           clientSecret: GOOGLE_CLIENT_SECRET,
-          includeGrantedScopes: false,
+          includeGrantedScopes: true,
+          accessType: "offline",
+          prompt: "select_account consent",
+          scope: [
+            "https://www.googleapis.com/auth/gmail.modify",
+            "https://www.googleapis.com/auth/gmail.send",
+            "https://www.googleapis.com/auth/contacts.readonly",
+          ],
         }
       : undefined,
     microsoft: MICROSOFT_CLIENT_ID && MICROSOFT_CLIENT_SECRET
@@ -34,8 +43,9 @@ export const auth = betterAuth({
           clientSecret: MICROSOFT_CLIENT_SECRET,
           tenantId: "common",
           disableDefaultScope: true,
-          disableProfilePhoto: true,
-          scope: ["openid", "profile", "email"],
+          // Azure accepts only one prompt value (not Google's "select_account consent").
+          prompt: "consent",
+          scope: ["openid", "profile", "email", "offline_access", "User.Read", "Contacts.Read", "Mail.ReadWrite", "Mail.Send"],
         }
       : undefined,
   },

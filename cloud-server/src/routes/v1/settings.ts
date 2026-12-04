@@ -1,0 +1,73 @@
+import { eq } from "drizzle-orm";
+import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { userSettings } from "../../db/app-schema";
+import { db } from "../../db/client";
+import { sessionMiddleware } from "../../middleware/session";
+import type { AppEnv } from "../../types/context";
+
+const choices = {
+  appearance: ["system", "light", "dark"],
+  primaryColor: ["default", "violet", "blue", "teal", "green", "orange", "rose"],
+  mailListDensity: ["comfortable", "balanced", "compact"],
+  mailListAvatars: ["always", "photos", "never"],
+  readingTextSize: ["small", "normal", "large"],
+  markRead: ["opening", "manual"],
+} as const;
+const booleanKeys = ["mailListLabels", "mailListSnippets", "plainTextReading"] as const;
+
+type Settings = { [K in keyof typeof choices]: (typeof choices)[K][number] } &
+  { [K in (typeof booleanKeys)[number]]: boolean };
+type SettingsPatch = Partial<Settings>;
+
+function parsePatch(value: unknown): SettingsPatch | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const entries = Object.entries(value);
+  if (entries.length === 0) return null;
+  for (const [key, setting] of entries) {
+    if (Object.hasOwn(choices, key)) {
+      const allowed: readonly string[] = choices[key as keyof typeof choices];
+      if (typeof setting !== "string" || !allowed.includes(setting)) return null;
+    } else if (booleanKeys.some((name) => name === key)) {
+      if (typeof setting !== "boolean") return null;
+    } else {
+      return null;
+    }
+  }
+  return value as SettingsPatch;
+}
+
+function publicSettings(row: typeof userSettings.$inferSelect | undefined): SettingsPatch {
+  if (!row) return {};
+  const keys = [...Object.keys(choices) as (keyof typeof choices)[], ...booleanKeys];
+  return Object.fromEntries(keys.flatMap((key) => row[key] === null ? [] : [[key, row[key]]])) as SettingsPatch;
+}
+
+const settings = new Hono<AppEnv>();
+settings.use("*", async (c, next) => {
+  c.header("Cache-Control", "no-store");
+  await next();
+}, sessionMiddleware, async (c, next) => {
+  if (!c.get("session")) return c.json({ error: "Unauthorized" }, 401);
+  await next();
+});
+
+settings.get("/", async (c) => {
+  const [row] = await db.select().from(userSettings).where(eq(userSettings.userId, c.get("session")!.user.id));
+  return c.json({ settings: publicSettings(row) });
+});
+
+settings.patch("/", bodyLimit({ maxSize: 4096 }), async (c) => {
+  if (c.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
+    return c.json({ error: "Expected application/json" }, 415);
+  }
+  const patch = parsePatch(await c.req.json().catch(() => null));
+  if (!patch) return c.json({ error: "Invalid settings" }, 400);
+  const userId = c.get("session")!.user.id;
+  const [row] = await db.insert(userSettings).values({ userId, ...patch })
+    .onConflictDoUpdate({ target: userSettings.userId, set: patch })
+    .returning();
+  return c.json({ settings: publicSettings(row) });
+});
+
+export default settings;
