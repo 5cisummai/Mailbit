@@ -6,6 +6,7 @@ import { sessionMiddleware } from "./middleware/session";
 import mailboxes from "./routes/v1/mailboxes";
 import remoteImages from "./routes/v1/remote-images";
 import settings from "./routes/v1/settings";
+import { billingRoutes, stripeWebhook } from "./routes/v1/billing";
 import { createRateLimit } from "./middleware/rate-limit";
 import { databaseReady } from "./services/readiness";
 import type { AppEnv } from "./types/context";
@@ -44,8 +45,10 @@ app.all("/api/auth/*", (c) => handleAuth(c.req.raw));
 app.route("/v1/mailboxes", mailboxes);
 app.route("/v1/remote-images", remoteImages);
 app.route("/v1/settings", settings);
+app.route("/v1/billing", billingRoutes);
 
 app.route("/webhooks/categorization", categorizationWebhooks);
+app.route("/webhooks/stripe", stripeWebhook);
 
 app.get("/live", (c) => c.json({ status: "ok" }));
 app.get("/health", async (c) => {

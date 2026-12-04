@@ -1,4 +1,5 @@
 import { experimental_decide, generateText, jsonSchema, Output } from "ai";
+import { withAiBilling } from "./billing";
 
 export const taxonomyVersion = 1;
 export const categories = {
@@ -57,13 +58,14 @@ export function boundedSummary({ sender, subject, preview }: Summary) {
   return { sender: sender.slice(0, 256), subject: subject.slice(0, 300), preview: preview.slice(0, 600) };
 }
 
-export async function classify(summary: ReturnType<typeof boundedSummary>, model: Parameters<typeof experimental_decide>[0]["model"], definitions: CategoryDefinition[] = defaultCategories) {
+async function runClassification(summary: ReturnType<typeof boundedSummary>, model: Parameters<typeof experimental_decide>[0]["model"], definitions: CategoryDefinition[], userId: string | null) {
   const criteria = Object.fromEntries([...definitions, fallbackCategory].map(({ id, description }) => [id, description]));
-  const { answers } = await experimental_decide({
+  const call = () => experimental_decide({
     model,
     state: summary,
     abortSignal: AbortSignal.timeout(20_000),
     maxRetries: 0,
+    maxOutputTokens: 256,
     questions: {
       category: {
         type: "choice",
@@ -73,11 +75,21 @@ export async function classify(summary: ReturnType<typeof boundedSummary>, model
     },
     providerOptions: { gateway: { zeroDataRetention: true, disallowPromptTraining: true } },
   });
+  const { answers } = await (userId === null ? call() : withAiBilling(userId, "classification", call));
   const answer = answers.category;
   if (answer?.type !== "choice" || typeof answer.choice !== "string" || !Object.hasOwn(criteria, answer.choice)) {
     throw new Error("Invalid category decision");
   }
   return answer.choice as Category;
+}
+
+export function classify(summary: Parameters<typeof runClassification>[0], model: Parameters<typeof runClassification>[1], definitions: CategoryDefinition[], userId: string) {
+  return runClassification(summary, model, definitions, userId);
+}
+
+// Synthetic fixtures and the developer probe must not use mailbox data.
+export function classifyFixture(summary: Parameters<typeof runClassification>[0], model: Parameters<typeof runClassification>[1]) {
+  return runClassification(summary, model, defaultCategories, null);
 }
 
 export function titleCaseCategory(name: string) {
@@ -88,8 +100,8 @@ export function validViewName(name: unknown): name is string {
   return typeof name === "string" && /^[\p{L}\p{N}][\p{L}\p{M}\p{N}&'-]*(?: [\p{L}\p{N}][\p{L}\p{M}\p{N}&'-]*)?$/u.test(name) && name.length <= 40;
 }
 
-export async function proposeCategories(prompt: string, summaries: Summary[], model: Parameters<typeof generateText>[0]["model"] = proposalModel()) {
-  const { output } = await generateText({
+async function runProposal(prompt: string, summaries: Summary[], model: Parameters<typeof generateText>[0]["model"], userId: string | null) {
+  const call = () => generateText({
     model,
     output: Output.object({
       schema: jsonSchema<{ name: string; categories: CategoryDefinition[] }>({
@@ -107,6 +119,18 @@ export async function proposeCategories(prompt: string, summaries: Summary[], mo
     maxRetries: 0,
     providerOptions: { gateway: { zeroDataRetention: true, disallowPromptTraining: true } },
   });
+  const { output } = userId === null ? await call() : (await withAiBilling(userId, "proposal", async () => {
+    const result = await call();
+    return { result, providerMetadata: result.finalStep.providerMetadata };
+  })).result;
   if (!validViewName(output?.name) || !validCategories(output?.categories)) throw new Error("Invalid category proposal");
   return { prompt, name: titleCaseCategory(output.name), categories: output.categories.map((category) => ({ ...category, name: titleCaseCategory(category.name) })) };
+}
+
+export function proposeCategories(prompt: string, summaries: Summary[], userId: string) {
+  return runProposal(prompt, summaries, proposalModel(), userId);
+}
+
+export function proposeCategoriesForFixtures(prompt: string, summaries: Summary[], model: Parameters<typeof generateText>[0]["model"] = proposalModel()) {
+  return runProposal(prompt, summaries, model, null);
 }

@@ -10,6 +10,7 @@ import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-p
 import { applyTaxonomy, beginCategorization, categorizationApplySnapshot, categorizationStatus, categorySnapshot, categoryViews, deleteCategoryView, enqueue, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
 import { proposeCategories, titleCaseCategory, validCategories, validPrompt, validViewName, type Summary } from "../../services/categorization";
 import { sessionMiddleware } from "../../middleware/session";
+import { BillingError } from "../../services/billing";
 import type { AppEnv } from "../../types/context";
 
 const mailboxes = new Hono<AppEnv>();
@@ -19,6 +20,7 @@ mailboxes.use("*", sessionMiddleware, async (c, next) => {
   await next();
 });
 mailboxes.onError((error, c) => {
+  if (error instanceof BillingError) return c.json({ message: error.message, resetsAt: error.resetsAt }, error.status);
   if (error instanceof MailError) return c.json({ message: error.message }, error.status as 400 | 401 | 403 | 404 | 410 | 429 | 502);
   console.error("Mailbox request failed", error.name);
   return c.json({ message: "Could not reach the mail provider." }, 502);
@@ -87,8 +89,9 @@ mailboxes.post("/:mailboxId/categorization/propose", categorizationBodyLimit, as
   }
   const summaries = await recentInbox(row, c.req.raw.headers, 30);
   try {
-    return c.json(await proposeCategories((body as { prompt: string }).prompt, summaries));
-  } catch {
+    return c.json(await proposeCategories((body as { prompt: string }).prompt, summaries, row.userId));
+  } catch (error) {
+    if (error instanceof BillingError) throw error;
     return c.json({ message: "Could not generate a private category proposal." }, 502);
   }
 });

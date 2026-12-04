@@ -2,6 +2,31 @@ import { boolean, integer, jsonb, pgTable, primaryKey, foreignKey, text, timesta
 import { account, user } from "./auth-schema";
 import type { boundedSummary, Category, CategoryDefinition } from "../services/categorization";
 
+export const billingAccount = pgTable("billing_account", {
+  userId: text("user_id").references(() => user.id, { onDelete: "cascade" }).primaryKey(),
+  customerId: text("customer_id").unique(),
+  checkoutId: text("checkout_id"),
+  plan: text().notNull().default("free"),
+  paidUntil: timestamp("paid_until", { withTimezone: true }),
+});
+
+export const aiBudget = pgTable("ai_budget", {
+  userId: text("user_id").references(() => user.id, { onDelete: "cascade" }).notNull(),
+  month: text().notNull(),
+  usedMicros: integer("used_micros").notNull().default(0),
+}, (table) => [primaryKey({ columns: [table.userId, table.month] })]);
+
+export const aiCharge = pgTable("ai_charge", {
+  id: text().primaryKey(),
+  userId: text("user_id").references(() => user.id, { onDelete: "cascade" }).notNull(),
+  month: text().notNull(),
+  operation: text().notNull(),
+  amountMicros: integer("amount_micros").notNull(),
+  generationId: text("generation_id"),
+  settled: boolean().notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const userSettings = pgTable("user_settings", {
   userId: text("user_id").references(() => user.id, { onDelete: "cascade" }).primaryKey(),
   appearance: text(),

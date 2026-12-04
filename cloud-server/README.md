@@ -129,6 +129,40 @@ the proxy overwrite `X-Real-IP` with the client's address. Requests from any
 other peer are keyed by the peer address and cannot choose their own rate-limit
 identity.
 
+### Billing and AI allowances
+
+Free includes $1 of AI usage per month. Plus costs $10/month and includes $5,
+and Pro costs $30/month and includes $10. Allowances are per Mailbit user,
+reset at midnight UTC on the first of each month, and do not roll over.
+Upgrades increase the current month's allowance without resetting usage.
+Subscriptions renew separately on the Stripe billing date.
+
+1. Apply migrations. In Stripe test mode, create recurring monthly USD Prices
+   for Plus ($10) and Pro ($30), enable the Customer Portal, and set
+   `STRIPE_SECRET_KEY`, `STRIPE_PLUS_PRICE_ID`, `STRIPE_PRO_PRICE_ID`, and
+   `BILLING_RETURN_URL` (a fixed HTTPS page).
+2. Register `POST /webhooks/stripe` and set `STRIPE_WEBHOOK_SECRET`. Subscribe to
+   `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`,
+   `customer.subscription.updated`, and `customer.subscription.deleted`.
+   Configure portal downgrades and cancellations for the end of the paid period.
+3. Configure `AI_CLASSIFICATION_MAX_MICROS` and `AI_PROPOSAL_MAX_MICROS` on both
+   API and worker using conservative per-request upper bounds for the enabled
+   models and routing policy. One dollar equals 1,000,000 microdollars. AI
+   requests require these bounds. Recheck them before changing model pricing,
+   routing, or input and output limits.
+
+The desktop API accepts Mailbit bearer sessions. `GET /v1/billing` returns the
+plan, current usage, limit, and reset date. `POST /v1/billing/checkout` takes
+`{"plan":"plus"}` or `{"plan":"pro"}`, and `POST /v1/billing/portal` returns the
+customer's portal URL. A browser redirect never grants a paid plan. In new
+authenticated server handlers use `await requirePlan(userId, "plus")` or
+`await requirePlan(userId, "pro")` from the billing service to enforce plan access.
+
+The AI interceptor reserves the configured maximum before calling the Gateway
+and settles with the reported cost. Unverified calls keep their reservation
+for reconciliation in `ai_charge` and return an error. Monitor unresolved or
+over-bound charges before raising quota or switching models.
+
 ### Mailbox API
 
 #### Categorization

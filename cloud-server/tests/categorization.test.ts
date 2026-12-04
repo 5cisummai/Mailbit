@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { boundedSummary, categories, classify, proposeCategories, validCategories } from "../src/services/categorization";
+import { boundedSummary, categories, classifyFixture as classify, proposeCategoriesForFixtures as proposeCategories, validCategories } from "../src/services/categorization";
 import { createGateway } from "ai";
 
 const gateway = createGateway({ apiKey: "synthetic-key", fetch: (...args) => fetch(...args) });

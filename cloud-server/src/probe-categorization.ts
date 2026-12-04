@@ -1,4 +1,4 @@
-import { classify, proposalModel, proposeCategories, type Category } from "./services/categorization";
+import { classifyFixture as classify, proposalModel, proposeCategoriesForFixtures as proposeCategories, type Category } from "./services/categorization";
 
 const fixtures: [Category, string, string][] = [
   ["primary", "Friday meeting", "Hi Sam, can we move our one-on-one to 3?"],

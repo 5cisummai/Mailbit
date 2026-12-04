@@ -3,7 +3,8 @@ import { account } from "../db/auth-schema";
 import { listMessages, MailError, offlineProviderToken, type Mailbox } from "./mail";
 import { db } from "../db/client";
 import { categorizationBackfill as backfill, categorizationSync as sync, categorizationItem as item, categorizationMailbox as mailbox, categorizationOverride as override, categorizationView as view } from "../db/app-schema";
-import { actionCategories, boundedSummary, classify, classifyMessages, defaultCategories, fallbackCategory, titleCaseCategory, type Category, type CategoryDefinition, type Summary } from "./categorization";
+import { actionCategories, boundedSummary, classify, defaultCategories, fallbackCategory, titleCaseCategory, type Category, type CategoryDefinition, type Summary } from "./categorization";
+import { BillingError } from "./billing";
 
 const actionViewPrompt = "builtin:action";
 
@@ -252,7 +253,8 @@ export async function runCategorizationOnce(model: string, classifySummary: type
   if (!job?.summary) return false;
   priority.incomingStreak = job.incoming ? Math.min(10, priority.incomingStreak + 1) : 0;
   const owned = and(eq(item.mailboxId, job.mailboxId), eq(item.messageId, job.messageId), eq(item.version, job.version), eq(item.lease, lease), sql`${item.expiresAt} > now()`);
-  const [stillOwned] = await db.select({ generation: mailbox.generation, categories: view.categories }).from(item)
+  const [stillOwned] = await db.select({ generation: mailbox.generation, categories: view.categories, userId: account.userId }).from(item)
+    .innerJoin(account, eq(account.id, item.mailboxId))
     .innerJoin(mailbox, eq(mailbox.mailboxId, item.mailboxId))
     .innerJoin(view, and(eq(view.mailboxId, item.mailboxId), eq(view.version, item.version)))
     .where(and(owned, sql`${mailbox.generation} is not null`));
@@ -266,9 +268,15 @@ export async function runCategorizationOnce(model: string, classifySummary: type
   };
   let category: Category;
   try {
-    category = await classifySummary(job.summary, model, stillOwned.categories ?? defaultCategories);
-    if (category !== fallbackCategory.id && !(stillOwned.categories ?? defaultCategories).some((entry) => entry.id === category)) throw new Error("Invalid category");
-  } catch {
+    const definitions = stillOwned.categories ?? defaultCategories;
+    category = await classifySummary(boundedSummary({ id: job.messageId, ...job.summary }), model, definitions, stillOwned.userId);
+    if (category !== fallbackCategory.id && !definitions.some(({ id }) => id === category)) throw new Error("Invalid category decision");
+  } catch (error) {
+    if (error instanceof BillingError) {
+      const retryAt = error.resetsAt?.getTime() ?? Date.now() + 300_000;
+      await finish({ lease: null, availableAt: new Date(Math.min(retryAt, Date.now() + 300_000)) });
+      return true;
+    }
     const attempts = job.attempts + 1;
     await finish({
       attempts, lease: null, availableAt: new Date(Date.now() + 30_000 * 2 ** (attempts - 1)),
