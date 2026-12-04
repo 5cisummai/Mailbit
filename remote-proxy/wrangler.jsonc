@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mailbit-remote-proxy",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-03",
+  "compatibility_flags": ["fetch_redirect_error"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
+  "vars": {
+    "REMOTE_IMAGE_CORS_ORIGINS": "http://localhost:1420,https://tauri.localhost,tauri://localhost"
+  }
+}
