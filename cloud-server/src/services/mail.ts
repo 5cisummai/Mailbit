@@ -68,7 +68,7 @@ export function parseMailFolder(value: string | undefined): MailFolder {
   }
 }
 
-export class MailError extends Error { constructor(public status: number, message: string) { super(message); } }
+export class MailError extends Error { constructor(public status: number, message: string, public retryAfterMs?: number) { super(message); } }
 export function validId(id: string) { return id.length > 0 && id.length <= 512 && id !== "." && id !== ".." && !/[\x00-\x1f]/.test(id); }
 export function hasReadAccess(row: Mailbox) {
   const scopes = (row.scope ?? "").split(/[ ,]+/).map((scope) => scope.toLowerCase());
@@ -129,19 +129,39 @@ export async function providerToken(row: Mailbox, headers: Headers, capability: 
     throw new MailError(401, "Mailbox authorization expired. Sign in again to reconnect.");
   }
 }
-async function providerFetch(url: string, token: string, method = "GET", body?: unknown): Promise<any> {
+export async function offlineProviderToken(row: Mailbox) {
+  if (!hasReadAccess(row) || !row.refreshToken ||
+    (row.refreshTokenExpiresAt && row.refreshTokenExpiresAt <= new Date())) {
+    throw new MailError(401, "Reconnect this mailbox to enable background categorization.");
+  }
+  try {
+    const token = await auth.api.getAccessToken({ body: { userId: row.userId, accountId: row.id } });
+    if (token.accessToken) return token.accessToken;
+  } catch {
+    // Better Auth resolves and refreshes this specific stored OAuth account.
+  }
+  throw new MailError(401, "Reconnect this mailbox to resume background categorization.");
+}
+
+export async function providerFetch(url: string, token: string, method = "GET", body?: unknown, extraHeaders?: Record<string, string>): Promise<any> {
   const host = new URL(url).hostname;
   const provider = host === "gmail.googleapis.com" ? "google" : host === "graph.microsoft.com" ? "microsoft" : "other";
   let response: Response;
   try {
-    response = await fetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(20_000) });
+    response = await fetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, Accept: "application/json", ...extraHeaders }, redirect: "error", signal: AbortSignal.timeout(20_000) });
   } catch (error) {
     diagnostic("provider.request_failed", { provider, method, reason: errorKind(error) });
     throw error;
   }
   if (!response.ok) {
     diagnostic("provider.request_rejected", { provider, method, status: response.status });
-    throw new MailError(response.status === 401 ? 401 : response.status === 403 ? 403 : response.status === 404 ? 404 : 502, response.status === 403 ? "The provider denied mailbox access. Check permissions and reconnect." : "The mail provider could not load messages.");
+    const retryAfter = response.headers.get("retry-after");
+    const retryAfterMs = retryAfter
+      ? Math.max(0, /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now())
+      : undefined;
+    throw new MailError([401, 403, 404, 410, 429].includes(response.status) ? response.status : 502,
+      response.status === 403 ? "The provider denied mailbox access. Check permissions and reconnect." : "The mail provider could not load messages.",
+      Number.isFinite(retryAfterMs) ? retryAfterMs : undefined);
   }
   if (response.status === 204 || response.status === 202) return;
   return response.json();

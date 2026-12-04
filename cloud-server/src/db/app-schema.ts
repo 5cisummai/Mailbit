@@ -1,4 +1,4 @@
-import { boolean, integer, jsonb, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
+import { boolean, integer, jsonb, pgTable, primaryKey, foreignKey, text, timestamp } from "drizzle-orm/pg-core";
 import { account, user } from "./auth-schema";
 import type { boundedSummary, Category, CategoryDefinition } from "../services/categorization";
 
@@ -33,6 +33,34 @@ export const categorizationView = pgTable("categorization_view", {
   categories: jsonb().$type<CategoryDefinition[]>(),
 }, (table) => [primaryKey({ columns: [table.mailboxId, table.version] })]);
 
+export const categorizationBackfill = pgTable("categorization_backfill", {
+  mailboxId: text("mailbox_id").notNull(),
+  version: integer().notNull(),
+  cursor: text(),
+  discovered: integer().notNull().default(0),
+  done: boolean().notNull().default(false),
+  lease: text(),
+  availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
+  error: text(),
+}, (table) => [
+  primaryKey({ columns: [table.mailboxId, table.version] }),
+  foreignKey({ columns: [table.mailboxId, table.version], foreignColumns: [categorizationView.mailboxId, categorizationView.version] }).onDelete("cascade"),
+]);
+
+export const categorizationSync = pgTable("categorization_sync", {
+  mailboxId: text("mailbox_id").primaryKey().references(() => categorizationMailbox.mailboxId, { onDelete: "cascade" }),
+  checkpoint: text(),
+  pageCursor: text("page_cursor"),
+  initializing: boolean().notNull().default(true),
+  subscriptionId: text("subscription_id"),
+  address: text(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  requested: boolean().notNull().default(true),
+  availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
+  lease: text(),
+  error: text(),
+});
+
 export const categorizationOverride = pgTable("categorization_override", {
   mailboxId: text("mailbox_id").notNull().references(() => categorizationMailbox.mailboxId, { onDelete: "cascade" }),
   messageId: text("message_id").notNull(),
@@ -46,6 +74,7 @@ export const categorizationItem = pgTable("categorization_item", {
   version: integer().notNull(),
   summary: jsonb().$type<ReturnType<typeof boundedSummary>>(),
   category: text().$type<Category>(),
+  incoming: boolean().notNull().default(false),
   attempts: integer().default(0).notNull(),
   availableAt: timestamp("available_at", { withTimezone: true }).defaultNow().notNull(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),

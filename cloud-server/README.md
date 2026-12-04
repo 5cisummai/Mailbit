@@ -102,8 +102,7 @@ and exchange the result for a desktop session through a short-lived, single-use
 handoff. The handoff is stored in server memory, so desktop sign-in requests must
 reach the same server process for the duration of the flow. The inbox lists and reads
 messages for the signed-in provider. The desktop UI currently exposes inbox reading. The API also supports connecting
-accounts and requesting additional permissions, changing messages, and sending mail. Run `bun test tests/mailboxes.test.ts` against a
-local test database to verify the mailbox routes.
+accounts and requesting additional permissions, changing messages, and sending mail.
 
 ### Server tests
 
@@ -152,8 +151,8 @@ Run `bun src/categorization-worker.ts` alongside the API with the same database.
 Both ZDR and no prompt training are required
 for every decision and proposal; there is no fallback to a less restrictive request.
 
-`POST /v1/mailboxes/:mailboxId/categorization` enables categorization and queues
-up to 200 recent inbox messages. `GET` on the same path returns progress.
+`POST /v1/mailboxes/:mailboxId/categorization` enables categorization and schedules
+a worker backfill of up to 200 recent inbox messages for each saved view. `GET` on the same path returns progress.
 The response includes `taxonomy: { version, prompt, categories }`; the default
 taxonomy contains primary, updates, promotions, newsletters, and the reserved
 system category `uncategorized`.
@@ -162,7 +161,34 @@ retains completed categories. A later `POST` can enable it again. A model
 request already in flight cannot be recalled, but its result will not be saved
 after the stop.
 Message lists and message details include `category` for completed
-classifications. Inbox lists queue unseen messages for enabled mailboxes.
+classifications. Status includes discovery progress and any reconnect or retry
+state for background intake. Completed classifications and manual overrides are
+stored per view in Mailbit. Categorization never writes provider labels.
+
+To roll out incoming sync, set `CATEGORIZATION_INCOMING_SYNC=true` on both the
+API and worker and give both processes the same database and Better Auth
+configuration. Set `CATEGORIZATION_WEBHOOK_ORIGIN` to the public HTTPS API origin
+and `CATEGORIZATION_WEBHOOK_SECRET` to a stable random secret of at least 32
+characters for Microsoft Graph client-state validation. Graph validates
+`POST /webhooks/categorization/outlook` when the worker creates a subscription.
+
+For Gmail, configure a Pub/Sub topic in the Google OAuth project's Cloud project
+and grant `gmail-api-push@system.gserviceaccount.com` Pub/Sub Publisher on it.
+Set `CATEGORIZATION_GMAIL_TOPIC` to its full topic resource name. Create an
+authenticated push subscription to `POST /webhooks/categorization/gmail` on the
+HTTPS API. Set `CATEGORIZATION_GMAIL_PUSH_AUDIENCE` to the audience configured on
+that subscription and `CATEGORIZATION_GMAIL_PUSH_SERVICE_ACCOUNT` to its push
+identity's email. See the
+[Gmail push guide](https://developers.google.com/workspace/gmail/api/guides/push)
+and [Graph webhook guide](https://learn.microsoft.com/en-us/graph/change-notifications-delivery-webhooks).
+
+The worker renews subscriptions, syncs on verified notifications, and checks
+for missed changes every 15 minutes. A lost provider cursor schedules a
+bounded recovery backfill. Stopping categorization cancels local sync and
+backfill work. Provider subscriptions stop being renewed and expire naturally.
+Leave `CATEGORIZATION_INBOX_FALLBACK=true` until a new message in both Gmail and
+Outlook is categorized while Mailbit is closed. Then set it to `false` on the API
+to turn off enqueueing on inbox reads.
 
 `POST /v1/mailboxes/:mailboxId/categorization/propose` accepts JSON
 `{"prompt":"..."}` and returns `{prompt,categories:[{id,name,description}]}`.
@@ -174,16 +200,16 @@ the taxonomy. Prompts must be nonempty and at most 2,000 characters.
 `POST /v1/mailboxes/:mailboxId/categorization/apply` accepts
 `{prompt,categories,version}`. Supply the currently observed version; concurrent
 updates return 409. A stop or enable during the provider fetch also causes 409;
-fetch the current status before retrying. It enables the new taxonomy and queues up to 200 recent inbox
-messages, fetched before the atomic change. If the provider fetch fails, the
-taxonomy remains unchanged. Categories must contain 2–8 unique IDs and names,
-with lowercase ASCII IDs starting with a letter, at most 40 characters, using
-letters, digits, hyphens or underscores. Names and descriptions are required
-and limited to 80 and 300 characters respectively. `uncategorized` is reserved
-and added by the server. Apply increments the version even for identical
+fetch the current status before retrying. Apply saves the new view and schedules
+up to 200 recent inbox messages for that view in the same transaction. Categories
+must contain 2–8 unique IDs and names, with lowercase ASCII IDs starting with a
+letter, at most 40 characters, using letters, digits, hyphens or underscores.
+Names and descriptions are required and limited to 80 and 300 characters
+respectively. `uncategorized` is reserved and added by the server. Apply
+increments the version even for identical
 definitions; previous manual overrides and completed results remain stored under
-their original version but are not returned or reused. In-flight requests cannot
-be recalled; their results are discarded if the generation or version changes.
+their original view and are returned when that view is selected. In-flight
+results for a stopped generation or deleted view are discarded.
 
 Message list, detail, and batch-get responses include a top-level `taxonomy`
 with the same version and category definitions used for their message categories.

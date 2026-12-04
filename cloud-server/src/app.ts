@@ -1,3 +1,4 @@
+import categorizationWebhooks from "./routes/categorization-webhooks";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { desktopAuth, handleAuth } from "./routes/desktop-auth";
@@ -44,6 +45,7 @@ app.route("/v1/mailboxes", mailboxes);
 app.route("/v1/remote-images", remoteImages);
 app.route("/v1/settings", settings);
 
+app.route("/webhooks/categorization", categorizationWebhooks);
 
 app.get("/live", (c) => c.json({ status: "ok" }));
 app.get("/health", async (c) => {

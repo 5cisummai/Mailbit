@@ -7,7 +7,7 @@ import { accountReference, diagnostic, errorKind } from "../../lib/diagnostics";
 import { MailError, validId, ownedMailbox, providerToken, loadMessage, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
-import { applyTaxonomy, beginCategorization, categorizationApplySnapshot, categorizationStatus, categorySnapshot, categoryViews, deleteCategoryView, enqueue, isCategorizationGenerationCurrent, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
+import { applyTaxonomy, beginCategorization, categorizationApplySnapshot, categorizationStatus, categorySnapshot, categoryViews, deleteCategoryView, enqueue, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
 import { proposeCategories, titleCaseCategory, validCategories, validPrompt, validViewName, type Summary } from "../../services/categorization";
 import { sessionMiddleware } from "../../middleware/session";
 import type { AppEnv } from "../../types/context";
@@ -19,7 +19,7 @@ mailboxes.use("*", sessionMiddleware, async (c, next) => {
   await next();
 });
 mailboxes.onError((error, c) => {
-  if (error instanceof MailError) return c.json({ message: error.message }, error.status as 400 | 401 | 403 | 404 | 502);
+  if (error instanceof MailError) return c.json({ message: error.message }, error.status as 400 | 401 | 403 | 404 | 410 | 429 | 502);
   console.error("Mailbox request failed", error.name);
   return c.json({ message: "Could not reach the mail provider." }, 502);
 });
@@ -62,12 +62,11 @@ mailboxes.delete("/:mailboxId/categorization/views/:version", async (c) => {
   return c.body(null, 204);
 });
 
-async function recentInbox(row: Mailbox, headers: Headers, limit: number, generation?: string) {
+async function recentInbox(row: Mailbox, headers: Headers, limit: number) {
   const token = await providerToken(row, headers);
   const summaries: Summary[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < Math.ceil(limit / 50); page++) {
-    if (generation && !(await isCategorizationGenerationCurrent(row.id, generation))) break;
     const result = await listMessages(row, token, Math.min(50, limit - summaries.length), cursor);
     summaries.push(...result.messages);
     if (!result.nextCursor || result.nextCursor === cursor || summaries.length >= limit) break;
@@ -113,23 +112,14 @@ mailboxes.post("/:mailboxId/categorization/apply", categorizationBodyLimit, asyn
   if (snapshot.version !== input.version) {
     return c.json({ message: "Taxonomy version conflict." }, 409);
   }
-  const summaries = await recentInbox(row, c.req.raw.headers, 200);
-  if (!(await applyTaxonomy(row.id, input.prompt, input.categories, input.version, snapshot.revision, summaries, input.name && titleCaseCategory(input.name)))) {
+  if (!(await applyTaxonomy(row.id, input.prompt, input.categories, input.version, snapshot.revision, input.name && titleCaseCategory(input.name)))) {
     return c.json({ message: "Categorization state changed." }, 409);
   }
   return c.json(await categorizationStatus(row.id));
 });
 mailboxes.post("/:mailboxId/categorization", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
-  const generation = await beginCategorization(row.id);
-  if (!generation) return c.json(await categorizationStatus(row.id), 202);
-  try {
-    const summaries = await recentInbox(row, c.req.raw.headers, 200, generation);
-    await enqueue(row.id, summaries, generation);
-  } catch (error) {
-    await stopCategorization(row.id, generation);
-    throw error;
-  }
+  await beginCategorization(row.id);
   return c.json(await categorizationStatus(row.id), 202);
 });
 mailboxes.delete("/:mailboxId/categorization", async (c) => {
@@ -150,7 +140,7 @@ mailboxes.get("/:mailboxId/messages", async (c) => {
   try {
     const [snapshot] = await Promise.all([
       categorySnapshot(row.id, page.messages.map((message: Summary) => message.id), view),
-      folder === "inbox" ? enqueue(row.id, page.messages) : Promise.resolve(),
+      folder === "inbox" && process.env.CATEGORIZATION_INBOX_FALLBACK !== "false" ? enqueue(row.id, page.messages) : Promise.resolve(),
     ]);
     return c.json({ ...page, taxonomy: snapshot.taxonomy, messages: page.messages.map((message: Summary) => {
       const category = snapshot.results.get(message.id);

@@ -3,8 +3,8 @@ import { eq } from "drizzle-orm";
 import app from "../src/app";
 import { db, sql as pg } from "../src/db/client";
 import { account, user } from "../src/db/auth-schema";
-import { categorizationItem, categorizationMailbox, categorizationOverride } from "../src/db/app-schema";
-import { beginCategorization, categoryResults, enqueue, runCategorizationOnce, stopCategorization } from "../src/services/categorization-jobs";
+import { categorizationBackfill, categorizationItem, categorizationMailbox, categorizationOverride } from "../src/db/app-schema";
+import { beginCategorization, categoryResults, categorySnapshot, enqueue, runBackfillOnce, runCategorizationOnce, stopCategorization } from "../src/services/categorization-jobs";
 import { taxonomyVersion, type Category } from "../src/services/categorization";
 import { createImageHandler } from "../../remote-proxy/src/index";
 
@@ -170,7 +170,9 @@ test("custom views preserve independent corrections and serialize creation", asy
     expect(await categoryResults(googleId, ["m1"])).toEqual(new Map());
     expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toMatchObject([{ messageId: "m1", version: 1, category: "primary" }]);
     const queued = await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId));
-    expect(queued).toMatchObject([{ messageId: "m1", version: 2 }]);
+    expect(queued).toEqual([]);
+    expect(await db.select().from(categorizationBackfill).where(eq(categorizationBackfill.mailboxId, googleId)))
+      .toMatchObject([{ version: 2, discovered: 0, done: false }]);
     const put = (category: string, version = 2) => app.request(`/v1/mailboxes/${googleId}/messages/m1/category`, {
       method: "PUT", headers: { ...headers(), "content-type": "application/json" }, body: JSON.stringify({ category, version }),
     });
@@ -181,7 +183,7 @@ test("custom views preserve independent corrections and serialize creation", asy
     const [a, b] = await Promise.all([apply(2), apply(2)]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
     const views = await (await app.request(`${path}/views`, { headers: headers() })).json() as any;
-    expect(views.views.map((view: any) => view.version)).toEqual([1, 2, 3]);
+    expect(views.views.map((view: any) => view.version)).toEqual([1, 2, 3, 4]);
     for (const [version, category] of [[1, "updates"], [2, "work"]]) {
       const detail = await (await app.request(`/v1/mailboxes/${googleId}/messages/m1?view=${version}`, { headers: headers() })).json() as any;
       expect(detail.taxonomy.version).toBe(version);
@@ -192,14 +194,14 @@ test("custom views preserve independent corrections and serialize creation", asy
     const remove = (version: number) => app.request(`${path}/views/${version}`, { method: "DELETE", headers: headers() });
     expect((await remove(1)).status).toBe(400);
     expect((await remove(3)).status).toBe(204);
-    expect(await categoryResults(googleId, ["m1"])).toEqual(new Map([["m1", "work"]]));
+    expect((await categorySnapshot(googleId, ["m1"], 2)).results).toEqual(new Map([["m1", "work"]]));
     expect((await remove(2)).status).toBe(204);
     expect((await remove(2)).status).toBe(404);
-    expect(await categoryResults(googleId, ["m1"])).toEqual(new Map([["m1", "updates"]]));
+    expect((await categorySnapshot(googleId, ["m1"], 1)).results).toEqual(new Map([["m1", "updates"]]));
     expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toMatchObject([{ version: 1, category: "updates" }]);
-    expect((await apply(3)).status).toBe(200);
+    expect((await apply(4)).status).toBe(200);
     const afterDeletion = await (await app.request(`${path}/views`, { headers: headers() })).json() as any;
-    expect(afterDeletion.views.map((view: any) => view.version)).toEqual([1, 4]);
+    expect(afterDeletion.views.map((view: any) => view.version)).toEqual([1, 4, 5]);
   } finally {
     await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
   }
@@ -223,43 +225,6 @@ test("proposal endpoint validates and fails closed without activating a taxonomy
     await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
   }
 });
-
-for (const state of ["disabled", "enabled", "reenabled"] as const) {
-  test(`stop invalidates apply in flight while ${state}`, async () => {
-    const started = deferred<void>();
-    const release = deferred<void>();
-    const previousFetch = globalThis.fetch;
-    const path = `/v1/mailboxes/${googleId}/categorization`;
-    const categories = [{ id: "work", name: "Work", description: "Work" }, { id: "home", name: "Home", description: "Home" }];
-    globalThis.fetch = (async (input, init) => {
-      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-      if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/messages")) {
-        started.resolve();
-        await release.promise;
-      }
-      return previousFetch(input, init);
-    }) as typeof fetch;
-    try {
-      if (state !== "disabled") await beginCategorization(googleId);
-      const pending = app.request(`${path}/apply`, {
-        method: "POST", headers: { ...headers(), "content-type": "application/json" },
-        body: JSON.stringify({ prompt: "Group", categories, version: 1 }),
-      });
-      await started.promise;
-      expect((await app.request(path, { method: "DELETE", headers: headers() })).status).toBe(200);
-      if (state === "reenabled") await beginCategorization(googleId);
-      release.resolve();
-      expect((await pending).status).toBe(409);
-      const status = await (await app.request(path, { headers: headers() })).json() as any;
-      expect(status).toMatchObject({ enabled: state === "reenabled", version: 1 });
-      expect(await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId))).toEqual([]);
-    } finally {
-      release.resolve();
-      globalThis.fetch = previousFetch;
-      await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
-    }
-  });
-}
 
 test("message responses bind categories to the same taxonomy snapshot", async () => {
   const updated = deferred<void>();
@@ -350,6 +315,8 @@ for (const outcome of ["success", "failure"] as const) {
       expect(applied.status).toBe(200);
       result.resolve();
       await work;
+      await runBackfillOnce(async () => "test-google-token");
+      await runBackfillOnce(async () => "test-google-token");
       const jobs = await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId));
       expect(jobs.find((job) => job.version === 2)).toMatchObject({ category: null, attempts: 0 });
       expect(jobs.find((job) => job.version === 1)).toMatchObject(outcome === "success"
@@ -421,7 +388,7 @@ test("stopping categorization is authenticated, scoped, idempotent and preserves
     expect(await runCategorizationOnce("test")).toBeFalse();
     const restarted = await app.request(path, { method: "POST", headers: headers() });
     expect(restarted.status).toBe(202);
-    expect(await restarted.json()).toMatchObject({ enabled: true, completed: 1, pending: 1 });
+    expect(await restarted.json()).toMatchObject({ enabled: true, completed: 1, pending: 0, discovery: { discovered: 0, done: false } });
     await stopCategorization(googleId);
   } finally {
     await db.delete(user).where(eq(user.id, otherUserId));
@@ -459,69 +426,77 @@ for (const outcome of ["success", "failure"] as const) {
   });
 }
 
-test("a stopped initial fetch cannot enqueue after re-enable", async () => {
-  const started = deferred<void>();
-  const release = deferred<void>();
-  const previousFetch = globalThis.fetch;
-  let blocked = false;
-  let pageRequests = 0;
-  globalThis.fetch = (async (input, init) => {
-    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    if (url.hostname === "gmail.googleapis.com" && url.pathname.endsWith("/messages")) {
-      pageRequests++;
-      if (!blocked) {
-        blocked = true;
-        started.resolve();
-        await release.promise;
-      }
-    }
-    return previousFetch(input, init);
-  }) as typeof fetch;
-  const path = `/v1/mailboxes/${googleId}/categorization`;
+test("incoming classifications have priority with a slot for waiting backfill after ten", async () => {
   try {
-    const oldRequest = app.request(path, { method: "POST", headers: headers() });
-    await started.promise;
-    expect((await app.request(path, { method: "DELETE", headers: headers() })).status).toBe(200);
     await beginCategorization(googleId);
-    release.resolve();
-    expect((await oldRequest).status).toBe(202);
-    expect(pageRequests).toBe(1);
-    expect(await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId))).toEqual([]);
+    const summary = { sender: "S", subject: "S", preview: "P" };
+    await db.insert(categorizationItem).values({
+      mailboxId: googleId, messageId: "backfill", version: 1, summary, expiresAt: new Date(Date.now() + 60_000),
+    });
+    await enqueue(googleId, Array.from({ length: 11 }, (_, index) => ({ ...summary, id: `incoming-${index}` })));
+    const priority = { incomingStreak: 0 };
+    const run = () => runCategorizationOnce("test", async () => "primary", priority);
+    for (let count = 0; count < 10; count++) expect(await run()).toBe(true);
+    expect(priority.incomingStreak).toBe(10);
+    expect((await categoryResults(googleId, ["backfill"])).size).toBe(0);
+    expect(await run()).toBe(true);
+    expect((await categoryResults(googleId, ["backfill"])).get("backfill")).toBe("primary");
   } finally {
-    release.resolve();
-    globalThis.fetch = previousFetch;
     await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
   }
 });
 
-test("failure of an old initial fetch does not disable a new generation", async () => {
-  const started = deferred<void>();
-  const release = deferred<void>();
-  const previousFetch = globalThis.fetch;
-  globalThis.fetch = (async (input, init) => {
-    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    if (url.hostname === "gmail.googleapis.com") {
-      started.resolve();
-      await release.promise;
-      return new Response(null, { status: 503 });
-    }
-    return previousFetch(input, init);
-  }) as typeof fetch;
-  const path = `/v1/mailboxes/${googleId}/categorization`;
+test("backfill resumes from its persisted cursor and stops at the end", async () => {
   try {
-    const oldRequest = app.request(path, { method: "POST", headers: headers() });
-    await started.promise;
-    expect((await app.request(path, { method: "DELETE", headers: headers() })).status).toBe(200);
-    await beginCategorization(googleId);
-    release.resolve();
-    expect((await oldRequest).status).toBe(502);
-    expect(await (await app.request(path, { headers: headers() })).json()).toMatchObject({ enabled: true });
+    const response = await app.request(`/v1/mailboxes/${googleId}/categorization`, { method: "POST", headers: headers() });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ discovery: { discovered: 0, done: false } });
+    const list: Parameters<typeof runBackfillOnce>[1] = async (_row, _token, _limit, cursor) => ({
+      messages: [{
+        id: cursor ? "page2" : "page1", sender: "S", subject: "S", preview: "P",
+        receivedAt: "", unread: false, starred: false, hasAttachments: false, labelIds: [],
+      }],
+      nextCursor: cursor ? null : "next",
+    });
+    await runBackfillOnce(async () => "test", list);
+    expect(await db.select().from(categorizationBackfill).where(eq(categorizationBackfill.mailboxId, googleId)))
+      .toMatchObject([{ cursor: "next", discovered: 1, done: false }]);
+    await runBackfillOnce(async () => "test", list);
+    expect(await db.select().from(categorizationBackfill).where(eq(categorizationBackfill.mailboxId, googleId)))
+      .toMatchObject([{ cursor: null, discovered: 2, done: true }]);
+    expect(await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId)))
+      .toMatchObject([{ messageId: "page1", incoming: false }, { messageId: "page2", incoming: false }]);
   } finally {
-    release.resolve();
-    globalThis.fetch = previousFetch;
     await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
   }
 });
+
+for (const fails of [false, true]) {
+  test(`a stopped backfill (${fails ? "provider failure" : "provider success"}) cannot write into a re-enabled queue`, async () => {
+    const started = deferred<void>();
+    const release = deferred<void>();
+    try {
+      await beginCategorization(googleId);
+      const oldJob = runBackfillOnce(async () => "test-google-token", async (...args) => {
+        started.resolve();
+        await release.promise;
+        if (fails) throw new Error("Provider unavailable");
+        return (await import("../src/services/mail")).listMessages(...args);
+      });
+      await started.promise;
+      await stopCategorization(googleId);
+      await beginCategorization(googleId);
+      release.resolve();
+      await oldJob;
+      expect(await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId))).toEqual([]);
+      expect(await db.select().from(categorizationBackfill).where(eq(categorizationBackfill.mailboxId, googleId)))
+        .toMatchObject([{ cursor: null, discovered: 0, done: false, error: null }]);
+    } finally {
+      release.resolve();
+      await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
+    }
+  });
+}
 
 test("authenticated image signing interoperates with the image proxy and fails closed", async () => {
   const env = {
