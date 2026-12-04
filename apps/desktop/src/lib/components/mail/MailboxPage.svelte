@@ -522,11 +522,11 @@
     try {
       await signOut();
     } catch {
-      // signOut clears the local session even if the server is unavailable.
-    } finally {
-      user = null;
-      await goto("/");
+      toast.error("Could not remove your session from your credential store. Try signing out again.");
+      return;
     }
+    user = null;
+    await goto("/");
   }
 
   const filters = {

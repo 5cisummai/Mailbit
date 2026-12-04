@@ -1,10 +1,49 @@
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ClientCache } from "./client-cache";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 const apiUrl = (import.meta.env.VITE_API_URL || "http://localhost:3000").replace(/\/$/, "");
 export const apiOrigin = new URL(apiUrl).origin;
 const tokenKey = "mailbit.session";
+
+let nativeToken: string | null = null;
+
+function credentials(action: "read" | "save" | "delete", token?: string) {
+  return invoke<string | null>("session_credentials", { action, account: apiUrl, token }).catch(() => {
+    throw new Error("Mailbit needs access to your device’s credential store. Unlock or enable it and try again.");
+  });
+}
+
+function clearLegacySession() {
+  localStorage.removeItem(tokenKey);
+  sessionStorage.removeItem(tokenKey);
+}
+
+export async function initializeSession() {
+  if (!isTauri()) return;
+  nativeToken = null;
+  const saved = await credentials("read");
+  const legacy = localStorage.getItem(tokenKey) ?? sessionStorage.getItem(tokenKey);
+  if (!saved && legacy) await saveNativeSession(legacy);
+  else nativeToken = saved;
+  clearLegacySession();
+}
+
+async function saveNativeSession(token: string) {
+  await credentials("save", token);
+  nativeToken = token;
+}
+
+async function saveSession(token: string) {
+  if (isTauri()) {
+    await saveNativeSession(token);
+    clearLegacySession();
+  } else {
+    localStorage.setItem(tokenKey, token);
+  }
+  sessionCache();
+  window.dispatchEvent(new Event("mailbit-session-change"));
+}
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -144,9 +183,7 @@ export async function signIn(email: string, password: string, name?: string) {
     body: JSON.stringify({ email, password, ...(name === undefined ? {} : { name }) }),
   });
   if (!result.token) throw new Error("Sign-in did not return a session.");
-  sessionStorage.setItem(tokenKey, result.token);
-  sessionCache();
-  window.dispatchEvent(new Event("mailbit-session-change"));
+  await saveSession(result.token);
 }
 
 export async function signInWithProvider(provider: "google" | "microsoft") {
@@ -172,9 +209,7 @@ export async function signInWithProvider(provider: "google" | "microsoft") {
         signal: AbortSignal.timeout(10_000),
       });
       if (result.status === "complete" && result.token) {
-        sessionStorage.setItem(tokenKey, result.token);
-        sessionCache();
-        window.dispatchEvent(new Event("mailbit-session-change"));
+        await saveSession(result.token);
         return;
       }
       if (popup?.closed) throw new Error("The sign-in window was closed.");
@@ -188,12 +223,16 @@ export async function signInWithProvider(provider: "google" | "microsoft") {
 }
 
 export async function signOut() {
-  const token = sessionStorage.getItem(tokenKey);
+  const token = getSessionToken();
+  if (isTauri()) await credentials("delete");
   try {
     await request("/api/auth/sign-out", { method: "POST" });
+  } catch {
+    // Local sign-out still completes if the server is unavailable.
   } finally {
-    if (sessionStorage.getItem(tokenKey) === token) {
-      sessionStorage.removeItem(tokenKey);
+    if (getSessionToken() === token) {
+      nativeToken = null;
+      clearLegacySession();
       sessionCache();
       window.dispatchEvent(new Event("mailbit-session-change"));
     }
@@ -201,13 +240,22 @@ export async function signOut() {
 }
 
 export function getSessionToken() {
-  return sessionStorage.getItem(tokenKey);
+  if (isTauri()) return nativeToken;
+  const token = localStorage.getItem(tokenKey);
+  if (token) return token;
+  const legacyToken = sessionStorage.getItem(tokenKey);
+  if (legacyToken) {
+    localStorage.setItem(tokenKey, legacyToken);
+    sessionStorage.removeItem(tokenKey);
+  }
+  return legacyToken;
 }
 
 export function restoreReaderSession(token: string) {
-  sessionStorage.setItem(tokenKey, token);
+  if (isTauri()) nativeToken = token;
+  else localStorage.setItem(tokenKey, token);
 }
 
 export function hasSession() {
-  return Boolean(sessionStorage.getItem(tokenKey));
+  return Boolean(getSessionToken());
 }

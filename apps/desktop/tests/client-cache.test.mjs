@@ -41,7 +41,9 @@ test("mail requests reuse sender photos, reconcile writes, and isolate sessions"
   const originalNow = Date.now;
   let now = originalNow();
   Date.now = () => now;
-  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const originalSessionStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => null } });
   let token = "account-a";
   const calls = [];
   const inbox = "/v1/mailboxes/mailbox/messages?limit=30&folder=inbox&view=1";
@@ -49,7 +51,7 @@ test("mail requests reuse sender photos, reconcile writes, and isolate sessions"
   const message = "/v1/mailboxes/mailbox/messages/message";
   const detail = message + "?view=1";
   const signal = new AbortController().signal;
-  Object.defineProperty(globalThis, "sessionStorage", {
+  Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
     value: { getItem: () => token },
   });
@@ -106,7 +108,100 @@ test("mail requests reuse sender photos, reconcile writes, and isolate sessions"
   } finally {
     globalThis.fetch = originalFetch;
     Date.now = originalNow;
-    if (originalStorage) Object.defineProperty(globalThis, "sessionStorage", originalStorage);
+    if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
+    else delete globalThis.localStorage;
+    if (originalSessionStorage) Object.defineProperty(globalThis, "sessionStorage", originalSessionStorage);
     else delete globalThis.sessionStorage;
+  }
+});
+
+
+test("session persists after relaunch and sign-out clears it", async () => {
+  const { getSessionToken, hasSession, restoreReaderSession, signOut } = await import("../src/lib/api.ts");
+  const originals = Object.fromEntries(["localStorage", "sessionStorage", "window", "fetch"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const storage = () => {
+    const values = new Map();
+    return { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: (key) => values.delete(key) };
+  };
+  try {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage() });
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: storage() });
+    Object.defineProperty(globalThis, "window", { configurable: true, value: { dispatchEvent() {} } });
+    globalThis.sessionStorage.setItem("mailbit.session", "legacy-token");
+    assert.equal(getSessionToken(), "legacy-token");
+    assert.equal(globalThis.sessionStorage.getItem("mailbit.session"), null);
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: storage() });
+    assert.equal(hasSession(), true);
+    assert.equal(getSessionToken(), "legacy-token");
+    restoreReaderSession("new-token");
+    globalThis.fetch = async () => Response.json({ success: true });
+    await signOut();
+    assert.equal(hasSession(), false);
+  } finally {
+    for (const [key, descriptor] of Object.entries(originals)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+});
+
+test("the desktop app migrates the session to the credential store and signs out while offline", async () => {
+  const { getSessionToken, initializeSession, signOut } = await import("../src/lib/api.ts");
+  const originals = Object.fromEntries(
+    ["isTauri", "navigator", "window", "localStorage", "sessionStorage", "fetch"]
+      .map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+  );
+  const legacy = new Map([["mailbit.session", "old-session"]]);
+  let saved = null;
+  let storeAvailable = true;
+  let canSave = true;
+  const globals = {
+    isTauri: true,
+    navigator: { platform: "MacIntel" },
+    window: {
+      dispatchEvent() {},
+      __TAURI_INTERNALS__: {
+        async invoke(command, { action, token }) {
+          assert.equal(command, "session_credentials");
+          if (!storeAvailable) throw new Error("No Secret Service");
+          if (action === "save") {
+            if (!canSave) throw new Error("Write failed");
+            saved = token;
+          }
+          if (action === "delete") saved = null;
+          return saved;
+        },
+      },
+    },
+    localStorage: { getItem: (key) => legacy.get(key), removeItem: (key) => legacy.delete(key) },
+    sessionStorage: { getItem: () => null, removeItem() {} },
+    fetch: async () => { throw new Error("offline"); },
+  };
+  try {
+    for (const [key, value] of Object.entries(globals)) {
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+    }
+    await initializeSession();
+    assert.equal(saved, "old-session");
+    assert.equal(legacy.size, 0);
+    await initializeSession();
+    assert.equal(getSessionToken(), "old-session");
+    await signOut();
+    assert.equal(saved, null);
+    assert.equal(getSessionToken(), null);
+    storeAvailable = false;
+    legacy.set("mailbit.session", "pending-migration");
+    await assert.rejects(initializeSession(), /credential store/);
+    assert.equal(getSessionToken(), null);
+    storeAvailable = true;
+    canSave = false;
+    await assert.rejects(initializeSession(), /credential store/);
+    assert.equal(getSessionToken(), null);
+    assert.equal(legacy.get("mailbit.session"), "pending-migration");
+  } finally {
+    for (const [key, descriptor] of Object.entries(originals)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
   }
 });

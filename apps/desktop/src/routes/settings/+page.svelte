@@ -2,6 +2,7 @@
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
+  import { toast } from "svelte-sonner";
   import { signOut } from "$lib/api";
   import ShortcutReference from "$lib/components/ShortcutReference.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -50,10 +51,10 @@
     try {
       await signOut();
     } catch {
-      // The local session is cleared even when the server is unavailable.
-    } finally {
-      await goto(resolve("/"));
+      toast.error("Could not remove your session from your credential store. Try signing out again.");
+      return;
     }
+    await goto(resolve("/"));
   }
 </script>
 
