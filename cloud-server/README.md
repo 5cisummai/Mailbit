@@ -41,8 +41,10 @@ For production, use:
    bun run start
    ```
 
-The health check is available at `GET /health`. Better Auth is mounted at
-`/api/auth/*`, and `GET /api/me` demonstrates session-protected access.
+`GET /live` reports whether the process is running. `GET /health` checks
+PostgreSQL readiness and returns 503 when the database check fails or times out.
+Better Auth is mounted at `/api/auth/*`, and `GET /api/me` demonstrates
+session-protected access.
 
 Add domain routes under `src/routes/` and business logic under
 `src/services/`. Add domain tables to `src/db/app-schema.ts`; Better Auth's
@@ -102,6 +104,31 @@ reach the same server process for the duration of the flow. The inbox lists and 
 messages for the signed-in provider. The desktop UI currently exposes inbox reading. The API also supports connecting
 accounts and requesting additional permissions, changing messages, and sending mail. Run `bun test tests/mailboxes.test.ts` against a
 local test database to verify the mailbox routes.
+
+### Server tests
+
+Run the database-backed server suite with:
+
+```bash
+bun run test:integration
+```
+
+This starts a fresh PostgreSQL 16 container on a temporary local port, applies
+all checked-in migrations, runs the suite, and removes the container on exit.
+Docker and installed Bun dependencies are required. Tests use a fixed
+`mailbit_test` database name inside that disposable container. A Bun test
+preload refuses execution without the integration runner marker and that exact
+database name, so `bun test` cannot silently connect to a `.env` developer or
+production database. Keep database-backed tests under the preload guard.
+
+### Request limits
+
+The MVP rate limiter stores counters in process memory, so run a single API
+instance. When placing the API behind a reverse proxy, set
+`RATE_LIMIT_TRUSTED_PROXIES` to the exact immediate peer IP addresses and have
+the proxy overwrite `X-Real-IP` with the client's address. Requests from any
+other peer are keyed by the peer address and cannot choose their own rate-limit
+identity.
 
 ### Mailbox API
 
@@ -211,7 +238,7 @@ accepted. The desktop client caches portable choices per authenticated user,
 retains pending edits while offline, and retries after connectivity returns.
 Unowned legacy local preferences are not automatically uploaded or attributed
 to a newly signed-in user; device-local layout and privacy choices remain local.
-Run `bun test tests/settings.test.ts` against a migrated test database.
+Settings coverage is included in `bun run test:integration`.
 
 ### Mailbox endpoints
 

@@ -5,6 +5,8 @@ import { sessionMiddleware } from "./middleware/session";
 import mailboxes from "./routes/v1/mailboxes";
 import remoteImages from "./routes/v1/remote-images";
 import settings from "./routes/v1/settings";
+import { createRateLimit } from "./middleware/rate-limit";
+import { databaseReady } from "./services/readiness";
 import type { AppEnv } from "./types/context";
 
 const app = new Hono<AppEnv>();
@@ -24,9 +26,6 @@ app.use(
   }),
 );
 
-app.route("/api/auth/desktop", desktopAuth);
-app.all("/api/auth/*", (c) => handleAuth(c.req.raw));
-
 app.use(
   "/v1/*",
   cors({
@@ -34,11 +33,25 @@ app.use(
     credentials: true,
   }),
 );
+// The Bun HTTP entry point always supplies a transport identity.
+const rateLimit = createRateLimit();
+app.use("*", (c, next) => c.env?.clientIP === undefined ? next() : rateLimit(c, next));
+
+app.route("/api/auth/desktop", desktopAuth);
+app.all("/api/auth/*", (c) => handleAuth(c.req.raw));
+
 app.route("/v1/mailboxes", mailboxes);
 app.route("/v1/remote-images", remoteImages);
 app.route("/v1/settings", settings);
 
-app.get("/health", (c) => c.json({ status: "ok" }));
+
+app.get("/live", (c) => c.json({ status: "ok" }));
+app.get("/health", async (c) => {
+  c.header("Cache-Control", "no-store");
+  return await databaseReady()
+    ? c.json({ status: "ok" })
+    : c.json({ status: "unavailable" }, 503);
+});
 
 app.get("/api/me", sessionMiddleware, (c) => {
   const session = c.get("session");
