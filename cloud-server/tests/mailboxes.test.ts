@@ -77,6 +77,32 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+test("debug reset drops results and queued payloads while preserving saved views", async () => {
+  const path = `/v1/mailboxes/${googleId}/categorization`;
+  try {
+    await beginCategorization(googleId);
+    const viewResponse = await app.request(path + "/views", { headers: headers() });
+    const savedViews = await viewResponse.json();
+    await db.insert(categorizationOverride).values([
+      { mailboxId: googleId, version: 1, messageId: "manual", category: "primary" },
+    ]);
+    await enqueue(googleId, [{ id: "pending", sender: "S", subject: "S", preview: "P" }]);
+    const pending = await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId));
+    expect(pending.length).toBeGreaterThan(0);
+    await db.insert(categorizationItem).values({ mailboxId: googleId, version: 1, messageId: "complete", category: "primary", expiresAt: new Date() });
+    const response = await app.request(path + "/results", { method: "DELETE", headers: headers() });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ enabled: false, completed: 0, pending: 0, failed: 0 });
+    expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toEqual([]);
+    expect(await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId))).toEqual([]);
+    expect(await readPayload(pending[0]!.payloadId!)).toBeNull();
+    expect(await (await app.request(path + "/views", { headers: headers() })).json()).toEqual(savedViews);
+    expect((await app.request(path + "/results", { method: "DELETE" })).status).toBe(401);
+  } finally {
+    await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
+  }
+});
+
 test("manual categories are authenticated, validated, mailbox-scoped and durable", async () => {
   const otherUserId = crypto.randomUUID();
   const otherMailboxId = crypto.randomUUID();

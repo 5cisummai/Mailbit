@@ -40,6 +40,13 @@ export function categorizationRequest(
   );
 }
 
+export function clearCategorizationResults(request: Request, mailboxId: string, signal: AbortSignal) {
+  return request<CategorizationProgress>(
+    `/v1/mailboxes/${encodeURIComponent(mailboxId)}/categorization/results`,
+    { method: "DELETE", signal },
+  );
+}
+
 export function proposeCategories(request: Request, mailboxId: string, prompt: string, signal: AbortSignal): Promise<CategoryProposal> {
   return request<CategoryProposal>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/categorization/propose`, {
     method: "POST", body: JSON.stringify({ prompt }), signal,

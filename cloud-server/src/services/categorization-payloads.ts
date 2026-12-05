@@ -5,7 +5,7 @@ let connection: Promise<RedisClient> | undefined;
 
 async function connectStore() {
   const url = process.env.CATEGORIZATION_REDIS_URL;
-  if (!url) throw new Error("CATEGORIZATION_REDIS_URL is required for categorization");
+  if (!url) throw Object.assign(new Error("CATEGORIZATION_REDIS_URL is required for categorization"), { code: "REDIS_NOT_CONFIGURED" });
   const client = new RedisClient(url, { autoReconnect: false });
   try {
     await client.connect();
@@ -14,7 +14,7 @@ async function connectStore() {
       client.send("CONFIG", ["GET", "appendonly"]),
     ]);
     if (snapshots.save !== "" || appendOnly.appendonly !== "no") {
-      throw new Error("Categorization Redis must disable snapshots and append-only persistence");
+      throw Object.assign(new Error("Categorization Redis must disable snapshots and append-only persistence"), { code: "REDIS_PERSISTENCE_ENABLED" });
     }
     return client;
   } catch (error) {
@@ -28,7 +28,7 @@ async function readyStore() {
   try {
     const client = await pending;
     if (client.connected) return client;
-    throw new Error("Categorization Redis disconnected");
+    throw Object.assign(new Error("Categorization Redis disconnected"), { code: "REDIS_DISCONNECTED" });
   } catch (error) {
     if (connection === pending) connection = undefined;
     throw error;

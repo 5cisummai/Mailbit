@@ -52,3 +52,15 @@ export function diagnostic(event: string, fields: Record<string, DiagnosticValue
   if (process.env.MAILBIT_DIAGNOSTICS === "false") return;
   console.info(JSON.stringify({ component: "mailbit", event, ...fields }));
 }
+
+// Never emit raw errors here. Drivers can include SQL parameters or request bodies.
+export function diagnosticError(error: unknown) {
+  const safeCode = (value: unknown) => typeof value === "string" && /^[A-Z0-9_]{2,40}$/.test(value) ? value : null;
+  const detail = error instanceof Error ? error as Error & { code?: unknown; status?: unknown; cause?: { code?: unknown; status?: unknown } } : undefined;
+  const status = detail?.status ?? detail?.cause?.status;
+  return {
+    reason: errorKind(error),
+    code: safeCode(detail?.code) ?? safeCode(detail?.cause?.code),
+    status: typeof status === "number" ? status : null,
+  };
+}

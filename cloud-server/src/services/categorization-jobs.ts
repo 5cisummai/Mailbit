@@ -1,3 +1,4 @@
+import { accountReference, diagnostic, diagnosticError } from "../lib/diagnostics";
 import { captureCloudEvent } from "../lib/analytics";
 import { readPayload, removePayloads, savePayload } from "./categorization-payloads";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
@@ -33,18 +34,19 @@ export async function beginCategorization(mailboxId: string) {
   });
 }
 
-export async function stopCategorization(mailboxId: string, expectedGeneration?: string) {
+export async function stopCategorization(mailboxId: string, { clearResults = false } = {}) {
   await db.transaction(async (tx) => {
-    const row = await lockMailbox(tx, mailboxId);
-    if (expectedGeneration && row.generation !== expectedGeneration) return;
+    await lockMailbox(tx, mailboxId);
     await tx.update(mailbox).set({ generation: null, revision: crypto.randomUUID() }).where(eq(mailbox.mailboxId, mailboxId));
     await tx.delete(backfill).where(eq(backfill.mailboxId, mailboxId));
     await tx.update(sync).set({
       checkpoint: null, pageCursor: null, initializing: true, requested: true,
       availableAt: sql`now()`, lease: null, error: null,
     }).where(eq(sync.mailboxId, mailboxId));
-    // Deleting incomplete rows removes summaries and leases, and permits re-enqueue.
-    const removed = await tx.delete(item).where(and(eq(item.mailboxId, mailboxId), sql`${item.category} is null`)).returning({ id: item.payloadId });
+    const removed = await tx.delete(item).where(and(
+      eq(item.mailboxId, mailboxId), clearResults ? undefined : sql`${item.category} is null`,
+    )).returning({ id: item.payloadId });
+    if (clearResults) await tx.delete(override).where(eq(override.mailboxId, mailboxId));
     await removePayloads(removed.map(({ id }) => id));
   });
 }
@@ -125,6 +127,7 @@ export async function runBackfillOnce(
         generation, new Date(fetchedAt));
     }
   } catch (error) {
+    diagnostic("categorization.backfill_failed", { account: accountReference(job.mailboxId), view: job.version, discovered: job.discovered, ...diagnosticError(error) });
     await db.update(backfill).set({
       lease: null, error: error instanceof MailError && [401, 403].includes(error.status) ? "reconnect" : "retrying",
       availableAt: new Date(Date.now() + Math.max(15 * 60_000, error instanceof MailError ? error.retryAfterMs ?? 0 : 0)),
@@ -158,7 +161,7 @@ export async function categorySnapshot(mailboxId: string, ids: string[], version
     await lockMailbox(tx, mailboxId);
     const [box] = await tx.select().from(view).where(and(eq(view.mailboxId, mailboxId), version === undefined ? undefined : eq(view.version, version)))
       .orderBy(desc(view.version)).limit(1);
-    if (!box) throw new Error("Unknown category view");
+    if (!box) throw Object.assign(new Error("Unknown category view"), { code: "UNKNOWN_CATEGORY_VIEW" });
     const results = new Map<string, Category>();
     if (ids.length) {
       const rows = await tx.select({ id: item.messageId, category: item.category }).from(item)
@@ -297,11 +300,17 @@ export async function runCategorizationOnce(model: string, classifySummary: type
     if (category !== fallbackCategory.id && !definitions.some(({ id }) => id === category)) throw new Error("Invalid category decision");
   } catch (error) {
     if (error instanceof BillingError) {
+      diagnostic("categorization.billing_deferred", {
+        account: accountReference(job.mailboxId),
+        view: job.version,
+        ...diagnosticError(error),
+      });
       const retryAt = error.resetsAt?.getTime() ?? Date.now() + 300_000;
       await finish({ lease: null, availableAt: new Date(Math.min(retryAt, Date.now() + 300_000)) });
       return true;
     }
     const attempts = job.attempts + 1;
+    diagnostic("categorization.classification_failed", { account: accountReference(job.mailboxId), view: job.version, attempts, terminal: attempts >= 3, ...diagnosticError(error) });
     await finish({
       attempts, lease: null, availableAt: new Date(Date.now() + 30_000 * 2 ** (attempts - 1)),
       ...(attempts >= 3 ? { payloadId: null } : {}),

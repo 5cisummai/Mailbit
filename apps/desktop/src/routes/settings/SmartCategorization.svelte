@@ -6,12 +6,12 @@
   import * as Item from "$lib/components/ui/item";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { Check, Info, LoaderCircle } from "@lucide/svelte";
-  import { applyCategories, categorizationRequest, categoryCreationVersion, isValidProposal, proposeCategories, proposalError, type CategorizationProgress, type CategoryProposal } from "$lib/settings/categorization";
+  import { applyCategories, categorizationRequest, categoryCreationVersion, clearCategorizationResults, isValidProposal, proposeCategories, proposalError, type CategorizationProgress, type CategoryProposal } from "$lib/settings/categorization";
 
   type Mailbox = { id: string; email: string | null; provider: "google" | "microsoft"; connected: boolean };
   type Row = Mailbox & {
     progress?: CategorizationProgress;
-    busy?: "loading" | "enabling" | "stopping" | "generating" | "applying";
+    busy?: "loading" | "enabling" | "stopping" | "clearing" | "generating" | "applying";
     error?: string;
     notice?: string;
     prompt: string;
@@ -25,6 +25,7 @@
   let rows = $state<Row[]>([]);
   let loading = $state(true);
   let error = $state("");
+  let clearRow = $state<Row | null>(null);
   let stopRow = $state<Row | null>(null);
 
   function signal(timeout = 30_000) {
@@ -85,6 +86,29 @@
         const detail = cause instanceof Error ? cause.message : "Try again.";
         row.error = `Could not confirm categorization was stopped. Refresh status to check. ${detail}`;
       }
+    } finally {
+      if (!lifetime.signal.aborted) row.busy = undefined;
+    }
+  }
+
+  async function clearResults(row: Row) {
+    if (row.busy) return;
+    clearRow = null;
+    row.busy = "clearing";
+    row.error = undefined;
+    row.notice = undefined;
+    try {
+      const progress = await clearCategorizationResults(request, row.id, signal());
+      if (lifetime.signal.aborted) return;
+      row.progress = progress;
+      row.review = undefined;
+      row.reviewVersion = undefined;
+      row.requiresRefresh = false;
+      row.notice = "Categorization data cleared. Turn on categorization to start a new backfill.";
+    } catch (cause) {
+      if (lifetime.signal.aborted) return;
+      row.progress = undefined;
+      row.error = cause instanceof Error ? cause.message : "Could not clear categorization data.";
     } finally {
       if (!lifetime.signal.aborted) row.busy = undefined;
     }
@@ -296,6 +320,17 @@
           {/if}
           {#if !row.connected || reconnect}<a href="/settings?section=account" class="inline-flex items-center text-sm underline underline-offset-4">Account settings</a>{/if}
         </div>
+        {#if progress}
+          <details class="mt-4 text-sm">
+            <summary class="cursor-pointer text-muted-foreground">Debug options</summary>
+            <div class="mt-2 flex flex-wrap items-center gap-3">
+              <span class="text-muted-foreground">Current view · {progress.completed} categorized · {progress.pending} pending · {progress.failed} failed</span>
+              <Button size="sm" variant="outline" disabled={!!row.busy} onclick={() => clearRow = row}>
+                {row.busy === "clearing" ? "Clearing…" : "Clear categorization data"}
+              </Button>
+            </div>
+          </details>
+        {/if}
       </section>
     {/each}
   {/if}
@@ -312,6 +347,21 @@
     <Dialog.Footer>
       <Button variant="outline" onclick={() => stopRow = null}>Cancel</Button>
       <Button variant="destructive" onclick={() => { if (stopRow) void stopCategorization(stopRow); }}>Turn off</Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
+
+<Dialog.Root open={clearRow !== null} onOpenChange={(open) => { if (!open) clearRow = null; }}>
+  <Dialog.Content>
+    <Dialog.Header>
+      <Dialog.Title>Clear categorization data?</Dialog.Title>
+      <Dialog.Description>
+        This turns off categorization for {clearRow?.email || "this mailbox"} and clears assigned categories, manual corrections, and pending work across all views. Saved views and email are kept.
+      </Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Footer>
+      <Button variant="outline" onclick={() => clearRow = null}>Cancel</Button>
+      <Button variant="destructive" onclick={() => { if (clearRow) void clearResults(clearRow); }}>Clear data</Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

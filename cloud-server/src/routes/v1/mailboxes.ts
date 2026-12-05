@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { eq } from "drizzle-orm";
 import { account } from "../../db/auth-schema";
 import { db } from "../../db/client";
-import { accountReference, diagnostic, errorKind } from "../../lib/diagnostics";
+import { accountReference, diagnostic, diagnosticError, errorKind } from "../../lib/diagnostics";
 import { MailError, validId, ownedMailbox, hasCapability, providerToken, loadMessage, loadConversation, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
 import { asMailbox } from "../../services/mailbox-oauth";
@@ -133,6 +133,11 @@ mailboxes.delete("/:mailboxId/categorization", async (c) => {
   await stopCategorization(row.id);
   return c.json(await categorizationStatus(row.id));
 });
+mailboxes.delete("/:mailboxId/categorization/results", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  await stopCategorization(row.id, { clearResults: true });
+  return c.json(await categorizationStatus(row.id));
+});
 mailboxes.get("/:mailboxId/messages", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   const token = await providerToken(row, c.req.raw.headers);
@@ -144,19 +149,25 @@ mailboxes.get("/:mailboxId/messages", async (c) => {
   const view = parseCategoryView(c.req.query("view"));
   const fetchedAt = Date.now();
   const page = await listLabeledMessages(row, token, requested, cursor, folder, c.req.queries("label") ?? []);
-  try {
-    const [snapshot] = await Promise.all([
-      categorySnapshot(row.id, page.messages.map((message: Summary) => message.id), view),
-      folder === "inbox" && process.env.CATEGORIZATION_INBOX_FALLBACK !== "false" ? enqueue(row.id, page.messages, undefined, fetchedAt) : Promise.resolve(),
-    ]);
-    return c.json({ ...page, taxonomy: snapshot.taxonomy, messages: page.messages.map((message: Summary) => {
-      const category = snapshot.results.get(message.id);
-      return category ? { ...message, category } : message;
-    }) });
-  } catch {
-    console.error("Could not load inbox categories");
-    return c.json({ ...page, taxonomy: null });
-  }
+  const context = { provider: row.providerId, account: accountReference(row.id), folder, view: view ?? null, messageCount: page.messages.length };
+  const [snapshot] = await Promise.all([
+    categorySnapshot(row.id, page.messages.map((message: Summary) => message.id), view).catch((error: unknown) => {
+      diagnostic("categorization.inbox_snapshot_failed", { ...context, ...diagnosticError(error) });
+      return null;
+    }),
+    folder === "inbox" && process.env.CATEGORIZATION_INBOX_FALLBACK !== "false"
+      ? enqueue(row.id, page.messages, undefined, fetchedAt).catch((error: unknown) => {
+          diagnostic("categorization.inbox_enqueue_failed", {
+            ...context, ...diagnosticError(error), redisConfigured: !!process.env.CATEGORIZATION_REDIS_URL,
+          });
+        })
+      : Promise.resolve(),
+  ]);
+  if (!snapshot) return c.json({ ...page, taxonomy: null });
+  return c.json({ ...page, taxonomy: snapshot.taxonomy, messages: page.messages.map((message: Summary) => {
+    const category = snapshot.results.get(message.id);
+    return category ? { ...message, category } : message;
+  }) });
 });
 mailboxes.get("/:mailboxId/messages/:messageId/conversation", async (c) => {
   const id = c.req.param("messageId");
