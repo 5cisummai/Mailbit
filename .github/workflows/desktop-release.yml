@@ -59,7 +59,8 @@ jobs:
           trap 'hdiutil detach "$mount_dir"; rmdir "$mount_dir"' EXIT
           app="$mount_dir/Mailbit.app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64
+          lipo "$app/Contents/MacOS/$executable" -verify_arch x86_64
           echo "path=${dmgs[0]}" >> "$GITHUB_OUTPUT"
       - name: Upload to a separate test draft
         shell: bash
@@ -220,7 +221,8 @@ jobs:
           trap 'hdiutil detach "$mount_dir"; rmdir "$mount_dir"' EXIT
           app="$mount_dir/Mailbit.app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64
+          lipo "$app/Contents/MacOS/$executable" -verify_arch x86_64
           codesign --verify --deep --strict "$app"
           xcrun stapler validate "$app"
           spctl --assess --type execute --verbose "$app"
