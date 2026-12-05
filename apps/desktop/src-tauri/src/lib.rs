@@ -90,6 +90,7 @@ fn credentials(_: &str, _: &str, _: Option<String>) -> Result<Option<String>, St
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(telemetry::Telemetry::default())
@@ -126,6 +127,9 @@ pub fn run() {
             "exit" => app.exit(0),
             _ => {}
         });
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
     #[cfg(target_os = "macos")]
     let builder = builder.on_window_event(|window, event| {

@@ -17,6 +17,8 @@
     "@fontsource/libre-baskerville": "^5.3.0",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-opener": "~2",
+    "@tauri-apps/plugin-process": "~2",
+    "@tauri-apps/plugin-updater": "~2",
     "mode-watcher": "^1.1.0"
   },
   "devDependencies": {

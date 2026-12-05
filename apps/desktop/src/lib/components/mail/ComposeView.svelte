@@ -2,6 +2,20 @@
   type DraftFields = { to: string; subject: string; body: string };
   type DraftSession = { id?: string; fields?: DraftFields; pending?: Promise<void>; error?: string; dirty?: boolean; editable?: boolean };
   const sessions = new Map<string, DraftSession>();
+  const activeDraftSaves = new Set<() => void>();
+
+  export async function flushDraftSaves() {
+    const prefix = JSON.stringify([getSessionToken()]).slice(0, -1) + ",";
+    for (const save of activeDraftSaves) save();
+
+    const currentSessions = [...sessions].filter(([key]) => key.startsWith(prefix));
+    await Promise.all(currentSessions.map(([, session]) => session.pending));
+    const unsaved = currentSessions.find(([, session]) => session.dirty)?.[1];
+    if (unsaved) {
+      throw new Error(unsaved.error ?? "Reopen the unsaved draft before restarting Mailbit.");
+    }
+  }
+
   function sessionKey(mailboxId: string, slot: string) {
     return JSON.stringify([getSessionToken(), mailboxId, slot]);
   }
@@ -19,6 +33,7 @@
   import { extractEmail, parseRecipients, validateCompose } from "./compose";
   import { queueSend } from "./undo-send";
   import { playSendSound } from "./send-feedback";
+  import { desktopUpdates } from "$lib/desktop-updates.svelte";
 
   let {
     mailboxId,
@@ -135,40 +150,61 @@
         error = cause instanceof Error ? cause.message : "Could not load draft.";
       }
     }
+    activeDraftSaves.add(saveDraft);
     return () => {
       mounted = false;
-      if (!ready || !editable || finished) return;
-      const fields = { to, subject, body };
-      const changed = JSON.stringify(fields) !== JSON.stringify(original);
-      if (!changed && !session.dirty) return;
-      if (!session.id && !Object.values(fields).some((value) => value.trim())) {
-        if (isTauri()) void invoke("record_mail_feature", { feature: "send" }).catch(() => {});
-        sessions.delete(key);
-        return;
-      }
-      session.fields = fields;
-      session.dirty = true;
-      const recipients = parseRecipients(to).map(extractEmail);
-      if (!canSave || recipients.some((address) => !address)) {
-        session.error = canSave ? "Fix the recipient addresses to save this draft." : "Reconnect to grant permission to save drafts.";
-        return;
-      }
-      session.pending = request<{ id: string }>(draftPath(session.id), {
-        method: session.id ? "PUT" : "POST",
-        body: JSON.stringify({ ...fields, to: recipients }),
-      }).then(({ id }) => {
-        session.id = id;
-        session.dirty = false;
-        session.error = undefined;
-        window.dispatchEvent(new CustomEvent("mailbit-drafts-changed", { detail: mailboxId }));
-      }).catch((cause) => {
-        session.error = `Draft could not be saved. ${cause instanceof Error ? cause.message : ""}`;
-      });
+      activeDraftSaves.delete(saveDraft);
+      saveDraft();
     };
   });
 
+  function saveDraft() {
+    if (!ready || !editable || finished) return;
+    const fields = { to, subject, body };
+    const changed = JSON.stringify(fields) !== JSON.stringify(original);
+    if (!changed && !session.dirty) return;
+    if (!session.id && !Object.values(fields).some((value) => value.trim())) {
+      if (isTauri()) void invoke("record_mail_feature", { feature: "send" }).catch(() => {});
+      sessions.delete(key);
+      return;
+    }
+    if (session.pending && session.dirty && JSON.stringify(fields) === JSON.stringify(session.fields)) return;
+
+    session.fields = fields;
+    session.dirty = true;
+    const recipients = parseRecipients(to).map(extractEmail);
+    if (!canSave || recipients.some((address) => !address)) {
+      session.error = canSave ? "Fix the recipient addresses to save this draft." : "Reconnect to grant permission to save drafts.";
+      return;
+    }
+    const previousSave = session.pending;
+    const save = (async () => {
+      await previousSave;
+      try {
+        const { id } = await request<{ id: string }>(draftPath(session.id), {
+          method: session.id ? "PUT" : "POST",
+          body: JSON.stringify({ ...fields, to: recipients }),
+        });
+        session.id = id;
+        original = fields;
+        if (session.fields === fields) {
+          session.dirty = false;
+          session.error = undefined;
+        }
+        window.dispatchEvent(new CustomEvent("mailbit-drafts-changed", { detail: mailboxId }));
+      } catch (cause) {
+        if (session.fields === fields) {
+          session.error = `Draft could not be saved. ${cause instanceof Error ? cause.message : ""}`;
+        }
+      }
+    })().finally(() => {
+      if (session.pending === save) session.pending = undefined;
+    });
+    session.pending = save;
+  }
+
   async function send() {
-    if (!canSubmit || finished) return;
+    if (!canSubmit || finished || desktopUpdates.restarting) return;
     const result = validateCompose({ to, subject, body });
     if (!result.ok) {
       error = result.message;
@@ -237,7 +273,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div bind:this={composePage} class="flex h-full min-h-0 flex-col bg-background" onkeydown={handleKeydown}>
+<div bind:this={composePage} inert={desktopUpdates.restarting} class="flex h-full min-h-0 flex-col bg-background" onkeydown={handleKeydown}>
   <div class="flex h-10 shrink-0 items-center justify-between gap-2 bg-background px-3">
     <Button variant="ghost" size="icon-sm" aria-label="Close compose" title="Close compose" onclick={() => ondiscard?.()}><X /></Button>
     <Button size="sm" disabled={!canSubmit} aria-keyshortcuts="Meta+Enter Control+Enter" title={disabledReason || "Send (⌘/Ctrl+Enter)"} onclick={send}><Send /> Send</Button>

@@ -1,0 +1,154 @@
+name: Desktop release
+
+on:
+  push:
+    tags: ["app-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  MAILBIT_RELEASE_REPO: ${{ vars.MAILBIT_RELEASE_REPO }}
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    outputs:
+      release-id: ${{ steps.release.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Validate release configuration
+        working-directory: apps/desktop
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+        run: bun scripts/configure-release.ts
+      - name: Open draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "$(gh repo view "$MAILBIT_RELEASE_REPO" --json visibility --jq .visibility)" != PUBLIC ]]; then
+            echo "MAILBIT_RELEASE_REPO must be public." >&2
+            exit 1
+          fi
+          releases=$(gh api "repos/$MAILBIT_RELEASE_REPO/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | [.id, .draft] | @tsv")
+          if [[ -z "$releases" ]]; then
+            release_id=$(gh api --method POST "repos/$MAILBIT_RELEASE_REPO/releases" \
+              -f tag_name="$GITHUB_REF_NAME" -f name="Mailbit ${GITHUB_REF_NAME#app-}" \
+              -f body="Download the installer for your platform." -F draft=true --jq .id)
+          else
+            release_id=$(awk '$2 == "true" { print $1 }' <<< "$releases")
+          fi
+          if [[ ! "$release_id" =~ ^[0-9]+$ ]]; then
+            echo "Expected one draft for $GITHUB_REF_NAME. Published releases cannot be overwritten." >&2
+            exit 1
+          fi
+          echo "id=$release_id" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: draft
+    strategy:
+      fail-fast: false
+      # The action merges each build's entries into the same latest.json asset.
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin --bundles app,dmg
+          # Windows releases are paused. Restore the matching manifest checks
+          # when uncommenting these targets.
+          # - runner: windows-latest
+          #   targets: x86_64-pc-windows-msvc
+          #   args: --target x86_64-pc-windows-msvc --bundles nsis
+          # - runner: windows-11-arm
+          #   targets: aarch64-pc-windows-msvc
+          #   args: --target aarch64-pc-windows-msvc --bundles nsis
+    runs-on: ${{ matrix.runner }}
+    env:
+      VITE_API_URL: ${{ vars.VITE_API_URL }}
+      VITE_DESKTOP_UPDATER: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - name: Install dependencies
+        working-directory: apps/desktop
+        run: bun install --frozen-lockfile
+      - name: Configure signed updater
+        working-directory: apps/desktop
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+        run: bun scripts/configure-release.ts
+      - name: Resolve release repository
+        id: release-repo
+        shell: bash
+        run: |
+          echo "owner=${MAILBIT_RELEASE_REPO%%/*}" >> "$GITHUB_OUTPUT"
+          echo "repo=${MAILBIT_RELEASE_REPO#*/}" >> "$GITHUB_OUTPUT"
+      - name: Build and upload signed assets
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tauriScript: bun tauri
+          releaseId: ${{ needs.draft.outputs.release-id }}
+          args: ${{ matrix.args }} --config src-tauri/tauri.release.generated.json
+          updaterJsonPreferNsis: true
+          owner: ${{ steps.release-repo.outputs.owner }}
+          repo: ${{ steps.release-repo.outputs.repo }}
+
+  verify:
+    needs: [draft, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the draft updater manifest
+        env:
+          GH_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
+          RELEASE_ID: ${{ needs.draft.outputs.release-id }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$MAILBIT_RELEASE_REPO/releases/$RELEASE_ID" > release.json
+          jq -e '.draft and any(.assets[]; .name | endswith(".dmg"))' release.json >/dev/null
+          asset_id=$(jq -er '.assets[] | select(.name == "latest.json") | .id' release.json)
+          gh api -H 'Accept: application/octet-stream' \
+            "repos/$MAILBIT_RELEASE_REPO/releases/assets/$asset_id" > latest.json
+          mkdir verified
+          # Replace the action's API asset URLs with direct public download URLs.
+          jq -e --slurpfile release release.json '
+            .platforms |= with_entries(
+              .value.url as $url
+              | .value.url = (first($release[0].assets[] | select(.url == $url or .browser_download_url == $url)).browser_download_url
+                // error("Updater asset URL does not belong to this draft: " + $url)))
+          ' latest.json > verified/latest.json
+          jq -e --arg version "${GITHUB_REF_NAME#app-v}" --slurpfile release release.json '
+            . as $manifest
+            | .version == $version
+              and all(["darwin-aarch64", "darwin-x86_64"][];
+                . as $platform
+                | $manifest.platforms[$platform] as $entry
+                | ($entry.signature | type == "string" and length > 0)
+                  and any($release[0].assets[];
+                    .browser_download_url == $entry.url
+                    and (.name | endswith(".app.tar.gz"))))
+          ' verified/latest.json >/dev/null
+          gh release upload "$GITHUB_REF_NAME" verified/latest.json --repo "$MAILBIT_RELEASE_REPO" --clobber
+          echo "Verified the macOS feed. The release is ready for manual publication." >> "$GITHUB_STEP_SUMMARY"

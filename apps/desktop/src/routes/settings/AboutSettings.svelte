@@ -8,6 +8,19 @@
   import { diagnosticPlatform, formatDiagnostics, readAppVersion, type DiagnosticPlatform } from "$lib/settings/about";
   import { version as configuredVersion } from "../../../src-tauri/tauri.conf.json";
 
+  import { checkForDesktopUpdates, desktopUpdates, downloadDesktopUpdate } from "$lib/desktop-updates.svelte";
+
+  const updateMessages = {
+    idle: "",
+    checking: "Checking for updates…",
+    available: "Update available.",
+    "download-error": "Could not download the update. Check your connection and try again.",
+    downloading: "Downloading update…",
+    current: "Mailbit is up to date.",
+    ready: "Update ready. Choose Restart to update in the mail sidebar.",
+    error: "Could not update Mailbit. Check your connection and try again.",
+  };
+
   let version = $state("Checking…");
   let platform = $state<DiagnosticPlatform>("Unknown");
   let ready = $state(false);
@@ -59,6 +72,27 @@
       </Item.Root>
     </Item.Group>
   </section>
+
+  {#if desktopUpdates.enabled}
+    <section aria-labelledby="updates-heading" class="flex flex-col gap-2">
+      <h2 id="updates-heading" class="text-sm font-medium text-muted-foreground">Software updates</h2>
+      <Item.Group class="overflow-hidden rounded-xl bg-card text-card-foreground shadow-xs ring-1 ring-foreground/10">
+        <Item.Root size="sm" role="listitem" class="rounded-none">
+          <Item.Content>
+            <Item.Title>Mailbit updates</Item.Title>
+            <Item.Description class="line-clamp-none" role="status">{updateMessages[desktopUpdates.status]}</Item.Description>
+          </Item.Content>
+          <Item.Actions>
+            {#if desktopUpdates.status === "available" || desktopUpdates.status === "download-error"}
+              <Button size="sm" onclick={downloadDesktopUpdate}>{desktopUpdates.status === "download-error" ? "Retry download" : "Download update"}</Button>
+            {:else}
+              <Button variant="outline" size="sm" disabled={["checking", "downloading", "ready"].includes(desktopUpdates.status)} onclick={checkForDesktopUpdates}>Check for updates</Button>
+            {/if}
+          </Item.Actions>
+        </Item.Root>
+      </Item.Group>
+    </section>
+  {/if}
 
   <section aria-labelledby="troubleshooting-heading" class="flex flex-col gap-2">
     <h2 id="troubleshooting-heading" class="text-sm font-medium text-muted-foreground">Troubleshooting</h2>

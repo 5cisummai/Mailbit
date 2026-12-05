@@ -42,5 +42,11 @@
     "icon": [
       "icons/mailbit.icon"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true
+    }
   }
 }

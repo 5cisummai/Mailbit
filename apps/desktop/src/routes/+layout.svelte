@@ -13,6 +13,8 @@
   import { toast } from "svelte-sonner";
   import { Toaster } from "$lib/components/ui/sonner";
 
+  import { startDesktopUpdates } from "$lib/desktop-updates.svelte";
+
   let { children } = $props();
 
   applyPrimaryColor();
@@ -54,12 +56,14 @@
         toast.error("Windows menu actions could not be initialized. Restart Mailbit to try again.");
       });
     }
+    const stopUpdates = startDesktopUpdates();
     void start();
     return () => {
       mounted = false;
       menuListenerCancelled = true;
       unlistenMenu?.();
       cleanup?.();
+      stopUpdates?.();
     };
   });
 </script>

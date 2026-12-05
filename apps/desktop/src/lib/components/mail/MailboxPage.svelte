@@ -21,8 +21,9 @@
   import MailEmptyState from "./MailEmptyState.svelte";
   import MailViewer from "./MailViewer.svelte";
   import { openReaderWindow } from "./reader-window";
-  import { ExternalLink } from "@lucide/svelte";
-  import ComposeView from "./ComposeView.svelte";
+  import { CloudDownload, ExternalLink } from "@lucide/svelte";
+  import ComposeView, { flushDraftSaves } from "./ComposeView.svelte";
+  import { desktopUpdates, downloadDesktopUpdate, restartToUpdate } from "$lib/desktop-updates.svelte";
   import AiFilterDialog from "./AiFilterDialog.svelte";
   import { buildForwardDraft, buildReplyDraft } from "./compose";
   import { htmlToText } from "./html-to-text";
@@ -1960,6 +1961,17 @@
     </Sidebar.Content>
     <Sidebar.Footer>
       <Sidebar.Menu>
+        {#if desktopUpdates.status === "ready"}
+          <Sidebar.MenuItem>
+            <Sidebar.MenuButton
+              class={desktopSidebarRowClass}
+              aria-disabled={desktopUpdates.restarting}
+              onclick={() => void restartToUpdate(flushDraftSaves).catch((error: Error) => toast.error(error.message))}
+            >
+              <RefreshCw /><span>{desktopUpdates.restarting ? "Updating…" : "Restart to update"}</span>
+            </Sidebar.MenuButton>
+          </Sidebar.MenuItem>
+        {/if}
         <Sidebar.MenuItem>
           <Sidebar.MenuButton class={desktopSidebarRowClass}>
             {#snippet child({ props })}
@@ -1998,11 +2010,11 @@
               </DropdownMenu.Root>
             </Sidebar.MenuItem>
           {/if}
-          <Sidebar.MenuItem>
+          <Sidebar.MenuItem class="flex items-center gap-1">
             <DropdownMenu.Root>
               <DropdownMenu.Trigger>
                 {#snippet child({ props })}
-                  <Sidebar.MenuButton {...props} size="lg" class="gap-2 hover:bg-black/8 dark:hover:bg-white/10" aria-label="Account menu">
+                  <Sidebar.MenuButton {...props} size="lg" class="min-w-0 flex-1 gap-2 hover:bg-black/8 dark:hover:bg-white/10" aria-label="Account menu">
                     <Avatar.Root class="size-8 shrink-0" aria-hidden="true">
                       {#if account.image}<Avatar.Image src={account.image} alt="" />{/if}
                       <Avatar.Fallback>{(account.name.trim() || account.email).split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</Avatar.Fallback>
@@ -2024,6 +2036,28 @@
                 <DropdownMenu.Item onSelect={handleSignOut}><LogOut class="text-muted-foreground" /> Sign out</DropdownMenu.Item>
               </DropdownMenu.Content>
             </DropdownMenu.Root>
+            {#if desktopUpdates.status === "available" || desktopUpdates.status === "download-error"}
+              {@const label = desktopUpdates.status === "download-error" ? "Retry update download" : "Download update"}
+              <Button size="icon-sm" class="mr-1 shrink-0 rounded-full" aria-label={label} title={label}
+                onclick={async () => {
+                  await downloadDesktopUpdate();
+                  if (desktopUpdates.status === "download-error") toast.error("Could not download the update. Check your connection and try again.");
+                }}>
+                <CloudDownload />
+              </Button>
+            {:else if desktopUpdates.status === "downloading"}
+              {@const progress = desktopUpdates.progress}
+              <div class="mr-1 grid size-8 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground"
+                role="progressbar" aria-label="Downloading update" aria-valuenow={progress}
+                title={progress === undefined ? "Downloading update…" : `Downloading update… ${progress}%`}>
+                <svg viewBox="0 0 24 24" class="size-5 -rotate-90" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.5" opacity="0.3" />
+                  <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.5"
+                    stroke-linecap="round" pathLength="100" stroke-dasharray={`${progress ?? 25} 100`}
+                    class={progress === undefined ? "origin-center motion-safe:animate-spin" : "motion-safe:transition-[stroke-dasharray]"} />
+                </svg>
+              </div>
+            {/if}
           </Sidebar.MenuItem>
         {/if}
       </Sidebar.Menu>
