@@ -1,6 +1,8 @@
 <script lang="ts">
 	import '../app.css';
 	import { ModeWatcher } from 'mode-watcher';
+	import SiteFooter from '#lib/components/landing/SiteFooter.svelte';
+	import SiteHeader from '#lib/components/landing/SiteHeader.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -22,4 +24,6 @@
 </svelte:head>
 
 <ModeWatcher defaultMode="system" />
+<SiteHeader />
 {@render children()}
+<SiteFooter />

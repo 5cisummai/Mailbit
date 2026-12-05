@@ -5,7 +5,12 @@
 	import { Button, buttonVariants } from '#lib/components/ui/button';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu';
 	import { cn } from '#lib/utils';
-	import { detectDefaultDownload, downloadOptions, type DownloadOption } from './download-options';
+	import {
+		defaultDownloadOptions,
+		detectDefaultDownload,
+		resolveDownloadOptions,
+		type DownloadOption
+	} from './download-options';
 
 	interface Props {
 		class?: string;
@@ -15,10 +20,16 @@
 
 	let { class: className, size = 'default', align = 'center' }: Props = $props();
 
-	let selected = $state<DownloadOption>(downloadOptions[0]);
+	const initial = defaultDownloadOptions();
+	let options = $state<DownloadOption[]>(initial);
+	let selected = $state<DownloadOption>(initial[0]);
 
 	onMount(() => {
-		selected = detectDefaultDownload();
+		selected = detectDefaultDownload(options);
+		void resolveDownloadOptions().then((resolved) => {
+			options = resolved;
+			selected = detectDefaultDownload(resolved);
+		});
 	});
 
 	const pill =
@@ -52,7 +63,7 @@
 		</DropdownMenu.Trigger>
 		<DropdownMenu.Content {align} class="min-w-52">
 			<DropdownMenu.Group>
-				{#each downloadOptions as option (option.id)}
+				{#each options as option (option.id)}
 					<DropdownMenu.Item
 						class="cursor-pointer"
 						onSelect={() => {
@@ -60,8 +71,16 @@
 							window.location.assign(option.href);
 						}}
 					>
-						<span aria-hidden="true" class="size-4 shrink-0 bg-current {option.id.startsWith('macos') ? '[mask:url(/apple.svg)_center/contain_no-repeat]' : '[mask:url(/windows.svg)_center/contain_no-repeat]'}"></span>
-						{option.label}
+						<span
+							aria-hidden="true"
+							class="size-4 shrink-0 bg-current {option.id.startsWith('macos')
+								? '[mask:url(/apple.svg)_center/contain_no-repeat]'
+								: '[mask:url(/windows.svg)_center/contain_no-repeat]'}"
+						></span>
+						<span class="flex-1">{option.label}</span>
+						{#if !option.available}
+							<span class="text-xs text-muted-foreground">Soon</span>
+						{/if}
 					</DropdownMenu.Item>
 				{/each}
 			</DropdownMenu.Group>
