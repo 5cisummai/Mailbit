@@ -61,6 +61,7 @@
   let body = $state(initialBody);
   let error = $state("");
   let errorField = $state<"to" | "subject" | "body" | null>(null);
+  let subjectInput: HTMLInputElement | null = $state(null);
   let toInput: HTMLInputElement | null = $state(null);
   let bodyInput: HTMLTextAreaElement | null = $state(null);
   let composePage: HTMLDivElement | null = $state(null);
@@ -172,6 +173,9 @@
     if (!result.ok) {
       error = result.message;
       errorField = result.message.startsWith("Subject") ? "subject" : result.message.startsWith("Message") ? "body" : "to";
+      await tick();
+      const invalidField = errorField === "subject" ? subjectInput : errorField === "body" ? bodyInput : toInput;
+      invalidField?.focus();
       return;
     }
     error = "";
@@ -221,7 +225,10 @@
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.defaultPrevented) return;
+    if (event.key !== "Enter" || event.metaKey === event.ctrlKey || event.defaultPrevented ||
+      event.isComposing || event.repeat || event.altKey || event.shiftKey) return;
+    if (event.composedPath().some((node) => node instanceof Element &&
+      node.matches('[role="listbox"], [role="combobox"], [role="menu"]'))) return;
     event.preventDefault();
     void send();
   }
@@ -233,7 +240,7 @@
 <div bind:this={composePage} class="flex h-full min-h-0 flex-col bg-background" onkeydown={handleKeydown}>
   <div class="flex h-10 shrink-0 items-center justify-between gap-2 bg-background px-3">
     <Button variant="ghost" size="icon-sm" aria-label="Close compose" title="Close compose" onclick={() => ondiscard?.()}><X /></Button>
-    <Button size="sm" disabled={!canSubmit} title={disabledReason || "Send (⌘/Ctrl+Enter)"} onclick={send}><Send /> Send</Button>
+    <Button size="sm" disabled={!canSubmit} aria-keyshortcuts="Meta+Enter Control+Enter" title={disabledReason || "Send (⌘/Ctrl+Enter)"} onclick={send}><Send /> Send</Button>
   </div>
 
   <div class="min-h-0 flex-1 overflow-y-auto">
@@ -243,6 +250,7 @@
           <label class="sr-only" for="compose-subject">Subject</label>
           <Input
             id="compose-subject"
+            bind:ref={subjectInput}
             bind:value={subject}
             class={`${fieldClass} h-auto px-0 py-1 text-2xl font-semibold tracking-tight md:text-2xl`}
             type="text"

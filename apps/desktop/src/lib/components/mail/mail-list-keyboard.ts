@@ -1,10 +1,14 @@
-/** Move focus between rendered message buttons without changing selection or Tab order. */
+/** Move focus between rendered message buttons without changing selection. */
 export function navigateRows(event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-  if (event.target !== event.currentTarget || !(event.currentTarget instanceof HTMLButtonElement)) return;
+  if (event.target !== event.currentTarget || !(event.currentTarget instanceof HTMLElement)) return;
   if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
 
-  const current = event.currentTarget;
+  const control = event.currentTarget;
+  const current = control.matches("[data-message-row]")
+    ? control
+    : control.closest("li")?.querySelector<HTMLButtonElement>("[data-message-row]");
+  if (!current) return;
   const list = current.closest("[data-mail-list]");
   if (!list) return;
   const view = current.ownerDocument.defaultView;
@@ -22,7 +26,7 @@ export function navigateRows(event: KeyboardEvent): void {
       }
       return true;
     });
-  const index = rows.indexOf(current);
+  const index = rows.findIndex((row) => row === current);
   if (index === -1) return;
 
   const nextIndex = event.key === "Home" ? 0

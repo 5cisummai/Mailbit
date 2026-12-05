@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { goto } from "$app/navigation";
   import { getVersion } from "@tauri-apps/api/app";
   import { isTauri } from "@tauri-apps/api/core";
   import { Button } from "$lib/components/ui/button";
@@ -89,4 +90,15 @@
       </Item.Root>
     </Item.Group>
   </section>
+  {#if import.meta.env.DEV}
+    <section aria-labelledby="debug-heading" class="flex flex-col gap-2">
+      <h2 id="debug-heading" class="text-sm font-medium text-muted-foreground">Debug</h2>
+      <Item.Group class="overflow-hidden rounded-xl bg-card text-card-foreground shadow-xs ring-1 ring-foreground/10">
+        <Item.Root size="sm" role="listitem" class="rounded-none">
+          <Item.Content><Item.Title>Reset onboarding</Item.Title><Item.Description>Preview onboarding again without disconnecting your mailbox.</Item.Description></Item.Content>
+          <Item.Actions><Button variant="outline" size="sm" onclick={() => goto("/onboarding?preview=1")}>Reset</Button></Item.Actions>
+        </Item.Root>
+      </Item.Group>
+    </section>
+  {/if}
 </div>

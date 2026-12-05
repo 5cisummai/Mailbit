@@ -16,6 +16,7 @@ export function messageCategoryLabel(category?: string, categories: CategoryDefi
 
 export type Message = {
   id: string;
+  mailboxId?: string;
   sender: string;
   senderEmail?: string | null;
   to?: string[];

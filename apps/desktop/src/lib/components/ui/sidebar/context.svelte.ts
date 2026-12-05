@@ -39,7 +39,10 @@ class SidebarState {
 
 	// Event handler to apply to the `<svelte:window>`
 	handleShortcutKeydown = (e: KeyboardEvent) => {
-		if (e.key === SIDEBAR_KEYBOARD_SHORTCUT && (e.metaKey || e.ctrlKey)) {
+		if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey || e.metaKey === e.ctrlKey) return;
+		if (e.composedPath().some((node) => node instanceof Element &&
+			node.matches('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]'))) return;
+		if (e.key.toLowerCase() === SIDEBAR_KEYBOARD_SHORTCUT) {
 			e.preventDefault();
 			this.toggle();
 		}

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { navigateRows } from "../src/lib/components/mail/mail-list-keyboard.ts";
 
-const originalButton = globalThis.HTMLButtonElement;
+const originalButton = globalThis.HTMLElement;
 let focused;
 
 class Button {
@@ -17,6 +17,7 @@ class Button {
   closest(selector) {
     return selector === "[data-mail-list]" ? this.list : this.excluded ? {} : null;
   }
+  matches(selector) { return selector === "[data-message-row]"; }
   getClientRects() { return this.visible ? [{}] : []; }
   focus(options) { focused = this; this.focusOptions = options; }
   scrollIntoView(options) { this.scrollOptions = options; }
@@ -41,8 +42,8 @@ function press(row, key, overrides = {}) {
   return event;
 }
 
-beforeAll(() => { globalThis.HTMLButtonElement = Button; });
-afterAll(() => { globalThis.HTMLButtonElement = originalButton; });
+beforeAll(() => { globalThis.HTMLElement = Button; });
+afterAll(() => { globalThis.HTMLElement = originalButton; });
 
 test("arrows and Home/End move focus in rendered order without wrapping", () => {
   const [first, middle, last] = setup();
@@ -91,4 +92,13 @@ test("leaves modified, prevented, composing and unrelated keys or controls alone
     expect(press(first, key).defaultPrevented).toBe(false);
     expect(focused).toBeNull();
   }
+});
+
+test("arrow navigation also works from a row checkbox", () => {
+  const [first, second] = setup();
+  const checkbox = new Button(first.list);
+  checkbox.matches = () => false;
+  checkbox.closest = (selector) => selector === "li" ? { querySelector: () => first } : null;
+  expect(press(checkbox, "ArrowDown").defaultPrevented).toBe(true);
+  expect(focused).toBe(second);
 });

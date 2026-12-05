@@ -11,6 +11,27 @@ export const shortcutReference = [
     description: "Open or close the search dialog from a mailbox page.",
   },
   {
+    id: "compose",
+    title: "Compose a message",
+    keys: "Command + N / Control + N",
+    context: "Mailbox",
+    description: "Start a new message when a sending account is available.",
+  },
+  {
+    id: "send-message",
+    title: "Send a message",
+    keys: "Command + Enter / Control + Enter",
+    context: "Compose",
+    description: "Send the current draft when sending is available.",
+  },
+  {
+    id: "range-selection",
+    title: "Select a range of messages",
+    keys: "Shift + Space",
+    context: "Message list",
+    description: "With a message checkbox focused, extend selection from the last selected checkbox.",
+  },
+  {
     id: "sidebar-toggle",
     title: "Toggle sidebar",
     keys: "Command + B / Control + B",
@@ -37,6 +58,20 @@ export const shortcutReference = [
     keys: "Enter / Space",
     context: "Message list",
     description: "Activate the focused message row.",
+  },
+  {
+    id: "message-actions",
+    title: "Open actions for the focused message",
+    keys: "Shift + F10 / Context Menu",
+    context: "Message list",
+    description: "Open the message actions menu from the focused message.",
+  },
+  {
+    id: "return-to-messages",
+    title: "Return to the message list",
+    keys: "Escape",
+    context: "Reader",
+    description: "Close the message and return focus to the list.",
   },
   {
     id: "message-toolbar",

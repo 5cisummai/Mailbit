@@ -2,6 +2,7 @@
   import { request } from "$lib/api";
   import { emailLinkUrl } from "$lib/email-links";
   import { fetchRemoteImage, remoteImageUrl } from "$lib/remote-images";
+  import { X } from "@lucide/svelte";
   import { isTauri } from "@tauri-apps/api/core";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -9,6 +10,7 @@
   let { html, textScale = 1, autoLoadImages = false }: { html: string; textScale?: number; autoLoadImages?: boolean } = $props();
   let count = $state(0);
   let status = $state<"blocked" | "loading" | "complete" | "failed">("blocked");
+  let dismissed = $state(false);
   let linkError = $state("");
   let loadImages: (() => Promise<void>) | undefined;
 
@@ -96,6 +98,8 @@
       doc.addEventListener("keydown", activateLink, listenerOptions);
       doc.addEventListener("submit", (event) => event.preventDefault(), listenerOptions);
       count = targets.size;
+      status = "blocked";
+      dismissed = false;
       loadImages = async () => {
         if (status === "loading" || status === "complete") return;
         status = "loading";
@@ -151,13 +155,16 @@
 </script>
 
 {#if linkError}<p role="status" class="mb-4 text-sm">{linkError}</p>{/if}
-{#if count && status !== "complete"}
+{#if count && status !== "complete" && !dismissed}
   <div class="mb-4 flex flex-wrap items-center gap-2 rounded-md border p-2 text-sm">
     <span role="status">
       {status === "loading" ? "Loading remote images…" : status === "failed" ? "Some remote images could not be loaded." : "Remote images are blocked."}
     </span>
     <button class="rounded border px-2 py-1 disabled:opacity-50" type="button" disabled={status === "loading"} onclick={() => loadImages?.()}>
       {status === "failed" ? "Retry remote images" : "Load remote images"}
+    </button>
+    <button type="button" class="ml-auto rounded p-1 text-muted-foreground hover:bg-muted" aria-label="Dismiss" title="Dismiss" onclick={() => dismissed = true}>
+      <X class="size-4" />
     </button>
   </div>
 {/if}
