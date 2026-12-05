@@ -1987,7 +1987,6 @@
                     <DropdownMenu.CheckboxItem
                       {checked}
                       disabled={checked && visibleMailboxes.length === 1}
-                      onSelect={(event) => event.preventDefault()}
                       onCheckedChange={(next) => applyMailboxFilter(next
                         ? [...visibleMailboxes.map(({ id }) => id), mailbox.id]
                         : visibleMailboxes.filter(({ id }) => id !== mailbox.id).map(({ id }) => id))}
