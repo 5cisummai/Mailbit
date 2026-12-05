@@ -186,18 +186,21 @@ export async function signIn(email: string, password: string, name?: string) {
   await saveSession(result.token);
 }
 
-export async function signInWithProvider(provider: "google" | "microsoft") {
+export async function signInWithProvider(provider: "google" | "microsoft", signal?: AbortSignal, onSaving?: () => void) {
   // Open the window synchronously in the web preview so browsers allow the popup.
   const native = isTauri();
   const popup = native ? null : window.open("about:blank", "_blank");
   if (!native && !popup) throw new Error("Allow popups for Mailbit to continue signing in.");
   if (popup) popup.opener = null;
 
+  let flow: { id: string; secret: string; url: string } | undefined;
+  let completed = false;
   try {
-    const flow = await request<{ id: string; secret: string; url: string }>("/api/auth/desktop/create", {
+    flow = await request<{ id: string; secret: string; url: string }>("/api/auth/desktop/create", {
       method: "POST",
       body: JSON.stringify({ provider }),
     });
+    signal?.throwIfAborted();
     if (native) await openUrl(flow.url);
     else if (popup) popup.location.replace(flow.url);
 
@@ -206,19 +209,27 @@ export async function signInWithProvider(provider: "google" | "microsoft") {
       const result = await request<{ status: "pending" | "complete"; token?: string }>(`/api/auth/desktop/poll/${flow.id}`, {
         method: "POST",
         body: JSON.stringify({ secret: flow.secret }),
-        signal: AbortSignal.timeout(10_000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
       });
+      signal?.throwIfAborted();
       if (result.status === "complete" && result.token) {
+        onSaving?.();
         await saveSession(result.token);
+        completed = true;
         return;
       }
       if (popup?.closed) throw new Error("The sign-in window was closed.");
       await new Promise((resolve) => setTimeout(resolve, 1000));
+      signal?.throwIfAborted();
     }
     throw new Error("Sign-in timed out. Try again.");
-  } catch (error) {
+  } finally {
     popup?.close();
-    throw error;
+    if (flow && !completed) {
+      void request(`/api/auth/desktop/cancel/${flow.id}`, {
+        method: "POST", body: JSON.stringify({ secret: flow.secret }), signal: AbortSignal.timeout(2500),
+      }).catch(() => {});
+    }
   }
 }
 

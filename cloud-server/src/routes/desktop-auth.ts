@@ -105,7 +105,7 @@ desktopAuth.post("/create", async (c) => {
 desktopAuth.get("/start/:id", async (c) => {
   const id = c.req.param("id");
   const flow = getFlow(id);
-  if (!flow || flow.status !== "pending") return c.text("This sign-in link has expired or was already used.", 410);
+  if (!flow || flow.status !== "pending") return c.html(page("This sign-in link has expired or was already used."), 410);
   flow.status = "started";
 
   try {
@@ -151,7 +151,7 @@ desktopAuth.get("/start/:id", async (c) => {
   } catch (error) {
     flow.status = "failed";
     diagnostic("oauth.authorization_failed", { provider: flow.provider, trace: flow.trace, reason: errorKind(error) });
-    return c.text("Mailbit could not start sign-in. Return to the app and try again.", 502);
+    return c.html(page("Mailbit could not start sign-in. Return to the app and try again."), 502);
   }
 });
 
@@ -161,6 +161,23 @@ function matchesSecret(expected: string | undefined, actual: string | undefined)
     timingSafeEqual(Buffer.from(expected), Buffer.from(actual));
 }
 
+function page(message: string) {
+  return `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mailbit</title>
+<style>
+:root { --background:#fcfcfc; --foreground:#1b1b1b; color-scheme:light dark; }
+@media (prefers-color-scheme:dark) { :root { --background:#121212; --foreground:#ffffff; } }
+html,body { margin:0; min-height:100%; background:var(--background); color:var(--foreground); font-family:system-ui,sans-serif; }
+p { margin:2.5rem 1.5rem 0; text-align:center; }
+</style>
+<p>${message}</p>
+</html>`;
+}
+
 desktopAuth.get("/mailbox-callback/:provider", async (c) => {
   const state = c.req.query("state");
   const id = /^([a-f0-9]{48})\.[a-f0-9]{64}$/.exec(state ?? "")?.[1];
@@ -168,39 +185,41 @@ desktopAuth.get("/mailbox-callback/:provider", async (c) => {
   const mailbox = flow?.mailbox;
   if (!id || !flow || !mailbox || flow.status !== "started" || c.req.param("provider") !== flow.provider ||
       !matchesSecret(mailbox.state, state) || !matchesSecret(mailbox.browserProof, getCookie(c, `mailbit_connect_${id}`)) ||
-      !mailbox.verifier) return c.text("Invalid or expired mailbox connection. Return to Mailbit.", 400);
+      !mailbox.verifier) return c.html(page("Invalid or expired mailbox connection. Return to Mailbit."), 400);
   deleteCookie(c, `mailbit_connect_${id}`, { path: callbackPath });
   flow.status = "exchanging";
   const code = c.req.query("code");
   if (!code || c.req.query("error")) {
     flow.status = c.req.query("error") === "access_denied" ? "canceled" : "failed";
-    return c.text("Mailbox connection did not complete. Return to Mailbit.");
+    return c.html(page("Mailbox connection did not complete. Return to Mailbit."));
   }
   try {
     if (!await mailboxSessionLive(mailbox.sessionId, mailbox.userId)) throw new MailboxConnectionError("Your Mailbit session changed. Try again.");
     const grant = await exchangeMailboxAuthorization(flow.provider, `${origin}${callbackPath}/${flow.provider}`, code, mailbox.verifier);
-    if (getFlow(id) !== flow || (flow.status as Flow["status"]) === "canceled") return c.text("Mailbox connection was canceled or expired.");
+    if (getFlow(id) !== flow || (flow.status as Flow["status"]) === "canceled") {
+      return c.html(page("Mailbox connection was canceled or expired."));
+    }
     flow.status = "saving";
     mailbox.mailboxId = await saveMailboxGrant(mailbox.userId, flow.provider, grant, {
       sessionId: mailbox.sessionId, reconnectId: mailbox.reconnectId, isCurrent: () => getFlow(id) === flow,
     });
     flow.status = "complete";
-    return c.text("Mailbox connected. You can close this tab and return to Mailbit.");
+    return c.html(page("Mailbox connected. You can close this tab and return to Mailbit."));
   } catch (error) {
     if ((flow.status as Flow["status"]) !== "canceled") flow.status = "failed";
     if (error instanceof MailboxConnectionError) mailbox.message = error.message;
-    return c.text("Could not connect this mailbox. Return to Mailbit for details.", 400);
+    return c.html(page("Could not connect this mailbox. Return to Mailbit for details."), 400);
   }
 });
 
 desktopAuth.get("/finish/:id", (c) =>
   getFlow(c.req.param("id"))?.status === "complete"
-    ? c.text("Signed in. You can close this tab and return to Mailbit.")
-    : c.text("Return to Mailbit to check your sign-in.", 400)
+    ? c.html(page("Signed in. You can close this tab and return to Mailbit."))
+    : c.html(page("Return to Mailbit to check your sign-in."), 400)
 );
 
 desktopAuth.get("/failed/:id", (c) =>
-  c.text("Sign-in did not complete. Return to Mailbit and try again.", 400)
+  c.html(page("Sign-in did not complete. Return to Mailbit and try again."), 400)
 );
 
 desktopAuth.post("/poll/:id", async (c) => {
@@ -237,8 +256,12 @@ desktopAuth.post("/cancel/:id", async (c) => {
   const flow = getFlow(c.req.param("id"));
   const body = await c.req.json().catch(() => null);
   const authorization = c.req.header("Authorization");
-  if (!flow?.mailbox || !matchesSecret(flow.secret.toString("hex"), typeof body?.secret === "string" ? body.secret : undefined) ||
-      !authorization || !await sameSession(flow.mailbox, authorization)) return c.body(null, 404);
+  if (!flow || !matchesSecret(flow.secret.toString("hex"), typeof body?.secret === "string" ? body.secret : undefined)) return c.body(null, 404);
+  if (!flow.mailbox) {
+    flows.delete(c.req.param("id"));
+    return c.body(null, 204);
+  }
+  if (!authorization || !await sameSession(flow.mailbox, authorization)) return c.body(null, 404);
   if (flow.status === "saving" || flow.status === "complete") return c.body(null, 409);
   if (flow.status !== "failed") flow.status = "canceled";
   return c.body(null, 204);

@@ -34,6 +34,12 @@ test("desktop OAuth start is single-use and handoff secrets are required", async
     expect(await (await poll(flow.secret)).json()).toEqual({ status: "pending" });
     const failedPage = await app.request(`/api/auth/desktop/failed/${flow.id}`);
     expect(failedPage.status).toBe(400);
+    expect(failedPage.headers.get("content-type")).toMatch(/text\/html/);
+    expect(await failedPage.text()).toContain("Sign-in did not complete. Return to Mailbit and try again.");
+    const finishPage = await app.request(`/api/auth/desktop/finish/${flow.id}`);
+    expect(finishPage.status).toBe(400);
+    expect(finishPage.headers.get("content-type")).toMatch(/text\/html/);
+    expect(await finishPage.text()).toContain("Return to Mailbit to check your sign-in.");
   } finally {
     if (oldClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
     else process.env.GOOGLE_CLIENT_ID = oldClientId;

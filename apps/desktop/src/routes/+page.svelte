@@ -7,6 +7,8 @@
 
   let busy = $state(false);
   let message = $state("");
+  let cancelable = $state(false);
+  let authorization: AbortController | undefined;
 
   onMount(async () => {
     if (!hasSession()) return;
@@ -18,14 +20,19 @@
 
   async function socialSignIn(provider: "google" | "microsoft") {
     busy = true;
+    cancelable = true;
+    const controller = new AbortController();
+    authorization = controller;
     message = "Complete sign-in in your browser.";
     try {
-      await signInWithProvider(provider);
+      await signInWithProvider(provider, controller.signal, () => { cancelable = false; });
       await goto("/inbox");
     } catch (error) {
-      message = error instanceof Error ? error.message : "Sign-in failed.";
+      message = controller.signal.aborted ? "" : error instanceof Error ? error.message : "Sign-in failed.";
     } finally {
       busy = false;
+      cancelable = false;
+      authorization = undefined;
     }
   }
 </script>
@@ -57,6 +64,9 @@
     </div>
     {#if message}
       <p class="mt-3 text-xs" class:text-destructive={!busy} role={busy ? "status" : "alert"}>{message}</p>
+    {/if}
+    {#if cancelable}
+      <Button variant="ghost" class="mt-2" onclick={() => { cancelable = false; authorization?.abort(); }}>Cancel</Button>
     {/if}
   </main>
 </div>
