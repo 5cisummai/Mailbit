@@ -7,7 +7,7 @@
   <Item.Content>
     <Item.Title>Primary color</Item.Title>
     <Item.Description>
-      Accent used for buttons, focus rings, and highlights. Current: {primaryColors[uiSettings.primaryColor].label}.
+      Accent used for buttons, focus rings, and highlights.
     </Item.Description>
   </Item.Content>
   <Item.Actions>

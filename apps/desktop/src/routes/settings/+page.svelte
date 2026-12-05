@@ -7,17 +7,18 @@
   import ShortcutReference from "$lib/components/ShortcutReference.svelte";
   import { Button } from "$lib/components/ui/button";
   import { Checkbox } from "$lib/components/ui/checkbox";
-  import { Input } from "$lib/components/ui/input";
   import * as Item from "$lib/components/ui/item";
   import * as Select from "$lib/components/ui/select";
   import * as Sidebar from "$lib/components/ui/sidebar";
   import { desktopSidebarContentClass, desktopSidebarLabelClass, desktopSidebarRowClass, desktopSidebarWidth } from "$lib/components/ui/sidebar/desktop-sidebar";
-  import { searchSettings, settingsSections } from "$lib/settings/search";
-  import { appearanceModes, mailListAvatarModes, mailListDensities, mailListViews, uiSettings } from "$lib/settings/ui.svelte";
-  import { ArrowLeft, BookOpen, Info, Keyboard, List, Monitor, ShieldCheck, Sparkles, UserRound } from "@lucide/svelte";
+  import { settingsSections } from "$lib/settings/search";
+  import { appearanceModes, mailListAvatarModes, uiSettings } from "$lib/settings/ui.svelte";
+  import { ArrowLeft, BookOpen, Info, Keyboard, List, Monitor, Navigation, ShieldCheck, UserRound } from "@lucide/svelte";
   import AboutSettings from "./AboutSettings.svelte";
   import AccountsSettings from "./AccountsSettings.svelte";
   import PrimaryColorSetting from "./PrimaryColorSetting.svelte";
+  import FontSetting from "./FontSetting.svelte";
+  import MailLayoutSetting from "./MailLayoutSetting.svelte";
   import PrivacySettings from "./PrivacySettings.svelte";
   import ReadingSettings from "./ReadingSettings.svelte";
   import SmartCategorization from "./SmartCategorization.svelte";
@@ -27,7 +28,7 @@
     "mail-list": List,
     reading: BookOpen,
     privacy: ShieldCheck,
-    "smart-features": Sparkles,
+    "smart-features": Navigation,
     shortcuts: Keyboard,
     account: UserRound,
     about: Info,
@@ -37,14 +38,11 @@
   const section = $derived(
     sections.find(({ id }) => id === page.url.searchParams.get("section")) ?? sections[0],
   );
-  let searchQuery = $state("");
-  const searchResults = $derived(searchSettings(searchQuery));
-  const searching = $derived(searchQuery.trim().length > 0);
   const groupClass = "overflow-hidden rounded-xl bg-card text-card-foreground shadow-xs ring-1 ring-foreground/10";
   const itemClass = "rounded-none";
   const mailDisplayToggles = [
-    { id: "mail-labels", title: "Show labels", description: "Show label badges in the message list without changing classification.", preference: uiSettings.mailListLabels },
-    { id: "mail-snippets", title: "Show snippets", description: "Show a short preview below each subject.", preference: uiSettings.mailListSnippets },
+    { id: "mail-labels", title: "Show labels", description: "Show labels in the message list.", preference: uiSettings.mailListLabels },
+    { id: "mail-snippets", title: "Show snippets", description: "Show a preview below each subject.", preference: uiSettings.mailListSnippets },
   ];
 
   async function handleSignOut() {
@@ -79,38 +77,6 @@
         <Sidebar.Group class="p-0 pt-3 sm:pt-7">
           <Sidebar.GroupLabel class={desktopSidebarLabelClass}>Settings</Sidebar.GroupLabel>
           <Sidebar.GroupContent>
-            <div class="px-2 pb-2">
-              <label for="settings-search" class="sr-only">Search settings</label>
-              <Input id="settings-search" type="search" placeholder="Search settings" bind:value={searchQuery} />
-            </div>
-            {#if searching}
-              <p role="status" class="px-2 py-2 text-xs text-muted-foreground">
-                {searchResults.length === 0
-                  ? "No settings found. Try a different search."
-                  : `${searchResults.length} ${searchResults.length === 1 ? "result" : "results"}`}
-              </p>
-              <Sidebar.Menu aria-label="Settings search results" class="gap-0">
-                {#each searchResults as result (result.id)}
-                  {@const resultSection = sections.find(({ id }) => id === result.section)}
-                  <Sidebar.MenuItem>
-                    <Sidebar.MenuButton class={`${desktopSidebarRowClass} h-auto min-h-9 py-1`}>
-                      {#snippet child({ props })}
-                        <a
-                          href={`${resolve("/settings")}${result.section === "appearance" ? "" : `?section=${result.section}`}`}
-                          onclick={() => searchQuery = ""}
-                          {...props}
-                        >
-                          <span class="flex min-w-0 flex-col items-start">
-                            <span class="truncate">{result.title}</span>
-                            <span class="text-xs text-muted-foreground">{resultSection?.title}</span>
-                          </span>
-                        </a>
-                      {/snippet}
-                    </Sidebar.MenuButton>
-                  </Sidebar.MenuItem>
-                {/each}
-              </Sidebar.Menu>
-            {:else}
             <Sidebar.Menu class="flex-row flex-wrap gap-0 sm:flex-col">
               {#each sections as item (item.id)}
                 <Sidebar.MenuItem>
@@ -126,7 +92,6 @@
                 </Sidebar.MenuItem>
               {/each}
             </Sidebar.Menu>
-            {/if}
           </Sidebar.GroupContent>
         </Sidebar.Group>
       </nav>
@@ -134,8 +99,8 @@
   </Sidebar.Root>
 
   <Sidebar.Inset class="min-w-0 px-5 pt-9 pb-12 text-foreground sm:rounded-xl sm:border sm:border-border/70 sm:px-8 sm:pt-14 lg:px-12 lg:pt-16">
-    <section class="mx-auto w-full max-w-[640px]" aria-labelledby="settings-section-title">
-      <h1 id="settings-section-title" class="mb-6 text-2xl font-semibold tracking-tight">{section.title}</h1>
+    <section class="settings-content mx-auto w-full max-w-[640px]" aria-labelledby="settings-section-title">
+      <h1 id="settings-section-title" class="mb-6 text-2xl font-medium tracking-normal">{section.title}</h1>
 
       {#if section.id === "smart-features"}
         <SmartCategorization />
@@ -144,19 +109,21 @@
       {:else if section.id === "about"}
         <AboutSettings />
       {:else if section.id === "account"}
-        <div class="space-y-4">
+        <div class="flex flex-col gap-6">
           <AccountsSettings />
+          <section aria-labelledby="account-session-heading" class="flex flex-col gap-2">
+          <h2 id="account-session-heading" class="text-sm font-medium text-muted-foreground">Session</h2>
           <Item.Group class={groupClass}>
             <Item.Root size="sm" role="listitem" class={itemClass}>
               <Item.Content>
-                <Item.Title>Session</Item.Title>
-                <Item.Description>Sign out of Mailbit on this device.</Item.Description>
+                <Item.Title>Mailbit session</Item.Title>
               </Item.Content>
               <Item.Actions>
                 <Button variant="outline" size="sm" onclick={handleSignOut}>Sign out</Button>
               </Item.Actions>
             </Item.Root>
           </Item.Group>
+          </section>
         </div>
       {:else}
       <Item.Group class={groupClass}>
@@ -164,7 +131,7 @@
           <Item.Root size="sm" role="listitem" class={itemClass}>
             <Item.Content>
               <Item.Title id="theme-label">Theme</Item.Title>
-              <Item.Description id="theme-description">Choose how Mailbit looks on this device.</Item.Description>
+              <Item.Description id="theme-description">Choose a light or dark appearance.</Item.Description>
             </Item.Content>
             <Item.Actions>
               <Select.Root type="single" value={uiSettings.appearance} onValueChange={uiSettings.setAppearance}>
@@ -181,44 +148,12 @@
           </Item.Root>
           <Item.Separator />
           <PrimaryColorSetting />
-        {:else if section.id === "mail-list"}
-          <Item.Root size="sm" role="listitem" class={itemClass}>
-            <Item.Content>
-              <Item.Title id="mail-view-label">View</Item.Title>
-              <Item.Description id="mail-view-description">Choose a split view or a full-width message list.</Item.Description>
-            </Item.Content>
-            <Item.Actions>
-              <Select.Root type="single" value={uiSettings.mailListView} onValueChange={uiSettings.setMailListView}>
-                <Select.Trigger size="sm" class="min-w-32 justify-between" aria-labelledby="mail-view-label" aria-describedby="mail-view-description">
-                  {mailListViews[uiSettings.mailListView]}
-                </Select.Trigger>
-                <Select.Content>
-                  {#each Object.entries(mailListViews) as [value, label] (value)}
-                    <Select.Item {value} {label}>{label}</Select.Item>
-                  {/each}
-                </Select.Content>
-              </Select.Root>
-            </Item.Actions>
-          </Item.Root>
           <Item.Separator />
-          <Item.Root size="sm" role="listitem" class={itemClass}>
-            <Item.Content>
-              <Item.Title id="mail-density-label">Density</Item.Title>
-              <Item.Description id="mail-density-description">Comfortable is two lines; balanced and compact stay on one row.</Item.Description>
-            </Item.Content>
-            <Item.Actions>
-              <Select.Root type="single" value={uiSettings.mailListDensity} onValueChange={uiSettings.setMailListDensity}>
-                <Select.Trigger size="sm" class="min-w-32 justify-between" aria-labelledby="mail-density-label" aria-describedby="mail-density-description">
-                  {mailListDensities[uiSettings.mailListDensity]}
-                </Select.Trigger>
-                <Select.Content>
-                  {#each Object.entries(mailListDensities) as [value, label] (value)}
-                    <Select.Item {value} {label}>{label}</Select.Item>
-                  {/each}
-                </Select.Content>
-              </Select.Root>
-            </Item.Actions>
-          </Item.Root>
+          <FontSetting />
+        {:else if section.id === "mail-list"}
+          <MailLayoutSetting kind="view" />
+          <Item.Separator />
+          <MailLayoutSetting kind="density" />
           {#each mailDisplayToggles as { id, title, description, preference } (id)}
             <Item.Separator />
             <Item.Root size="sm" role="listitem" class={itemClass}>
@@ -235,7 +170,7 @@
           <Item.Root size="sm" role="listitem" class={itemClass}>
             <Item.Content>
               <Item.Title id="mail-avatars-label">Show sender avatars</Item.Title>
-              <Item.Description id="mail-avatars-description">When Sender is shown in the message list, include a mini avatar beside the name.</Item.Description>
+              <Item.Description id="mail-avatars-description">Show an avatar next to the sender.</Item.Description>
             </Item.Content>
             <Item.Actions>
               <Select.Root type="single" value={uiSettings.mailListAvatars} onValueChange={uiSettings.setMailListAvatars}>
@@ -260,3 +195,10 @@
     </section>
   </Sidebar.Inset>
 </Sidebar.Provider>
+
+<style>
+  .settings-content :global([data-slot="item-separator"]) {
+    margin-inline: 1rem;
+    width: calc(100% - 2rem);
+  }
+</style>

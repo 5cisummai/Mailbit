@@ -1,4 +1,16 @@
 #[tauri::command]
+async fn system_fonts() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        let mut fonts: Vec<String> = db.faces().filter_map(|face| face.families.first().map(|family| family.0.clone())).filter(|name| !name.starts_with('.')).collect();
+        fonts.sort_unstable_by_key(|name| name.to_lowercase());
+        fonts.dedup();
+        fonts
+    }).await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn session_credentials(
     window: tauri::WebviewWindow,
     account: String,
@@ -45,7 +57,7 @@ fn credentials(_: &str, _: &str, _: Option<String>) -> Result<Option<String>, St
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![session_credentials])
+        .invoke_handler(tauri::generate_handler![system_fonts, session_credentials])
         .run(tauri::generate_context!())
         .expect("failed to start Mailbit");
 }

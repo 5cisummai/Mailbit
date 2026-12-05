@@ -11,6 +11,7 @@
   import * as Avatar from "$lib/components/ui/avatar";
   import { MediaQuery, SvelteSet } from "svelte/reactivity";
   import * as Command from "$lib/components/ui/command";
+  import AllMailboxes from "./AllMailboxes.svelte";
   import { uiSettings } from "$lib/settings/ui.svelte";
   import { readingSettings } from "$lib/settings/reading.svelte";
   import { onMount, tick, untrack } from "svelte";
@@ -33,6 +34,7 @@
   import {
     groupEntriesByCategory,
     hasAttachments,
+    listCorrespondent,
     sampleLabels,
     timeGroup,
     timeGroups,
@@ -44,7 +46,7 @@
   import * as Resizable from "$lib/components/ui/resizable";
   import * as Sidebar from "$lib/components/ui/sidebar";
   import { desktopSidebarContentClass, desktopSidebarLabelClass, desktopSidebarRowClass, desktopSidebarWidth } from "$lib/components/ui/sidebar/desktop-sidebar";
-  import { Inbox, Send, FileText, Archive, Search, Mail, SquarePen, Star, Trash2, Navigation, Clock, CircleAlert, Settings, ChevronLeft, ChevronRight, ChevronsUpDown, LogOut, ListFilter, Ellipsis, SlidersHorizontal, MailOpen, List, Layers, ArrowDownWideNarrow, ArrowUpNarrowWide, UserRound, Type, RotateCcw, RefreshCw, Columns2, PanelTop, Paperclip, ArrowLeft, ArrowUp, ArrowDown, Sparkles } from "@lucide/svelte";
+  import { Inbox, Send, FileText, Archive, Search, Mail, SquarePen, Star, Trash2, Navigation, Wand2, Clock, CircleAlert, Settings, ChevronLeft, ChevronRight, ChevronsUpDown, LogOut, ListFilter, Ellipsis, SlidersHorizontal, MailOpen, List, Layers, ArrowDownWideNarrow, ArrowUpNarrowWide, UserRound, Type, RotateCcw, RefreshCw, Columns2, PanelTop, Paperclip, ArrowLeft, ArrowUp, ArrowDown } from "@lucide/svelte";
 
   let { folder: routeFolder }: { folder: MailFolderId } = $props();
   let shortcut = $state<MailLabel | null>(null);
@@ -55,17 +57,24 @@
   type Mailbox = { id: string; provider: "google" | "microsoft"; connected: boolean; canModify?: boolean; canSend?: boolean; email?: string | null };
   type ApiMessage = Omit<Message, "receivedAt"> & { receivedAt: string };
   type MessagePage = { messages: ApiMessage[]; nextCursor: string | null; taxonomy: Taxonomy | null };
-  type SessionUser = { name: string; email: string; image?: string | null };
+  type SessionUser = { id: string; name: string; email: string; image?: string | null };
   let user = $state<SessionUser | null>(null);
   let messages = $state<Message[]>([]);
   let mailboxes = $state<Mailbox[]>([]);
   let selectedMailbox = $state("");
+  const allMailboxOption = "all-mailboxes";
+  let showAllMailboxes = $state(true);
+  const connectedMailboxes = $derived(mailboxes.filter((mailbox) => mailbox.connected));
+  let mailboxFilter = $state<string[] | null>(null);
+  const visibleMailboxes = $derived(connectedMailboxes.filter(({ id }) => mailboxFilter === null || mailboxFilter.includes(id)));
+  const showCombinedList = $derived(showAllMailboxes && visibleMailboxes.length > 1);
   let nextCursor = $state<string | null>(null);
   let paginationError = $state("");
   let loading = $state(false);
   let loadingMore = $state(false);
   let hasMessagePage = false;
   let mailboxStatus = $state("Loading your mailbox…");
+  let mailboxState = $state<"loading" | "ready" | "error" | "connect" | "reconnect">("loading");
   let readerStatus = $state("");
   let readStatus = $state("");
   let bodyLoading = $state(false);
@@ -113,6 +122,7 @@
     nextCursor = null;
     paginationError = "";
     mailboxStatus = "Loading messages…";
+    mailboxState = selectedMailbox ? "loading" : mailboxes.length ? "reconnect" : "connect";
     checkedMessages.clear();
     selectionAnchor = undefined;
     collapsedGroups.clear();
@@ -128,9 +138,38 @@
 
   function selectLabelShortcut(label: MailLabel | null) {
     overlayItem = null;
+    if (label) showAllMailboxes = false;
     if (shortcut?.id === label?.id) return;
     shortcut = label;
     resetMessageQuery();
+  }
+
+  function switchMailbox(id: string) {
+    if (!user || id === selectedMailbox || !mailboxes.some((mailbox) => mailbox.id === id && mailbox.connected)) return;
+    sessionStorage.setItem(`mailbit.selectedMailbox.${user.id}`, id);
+    clearTimeout(markReadTimer);
+    selectedMailbox = id;
+    shortcut = null;
+    labels = [];
+    observedLabels = [];
+    categoryViews = [];
+    categoryView = 1;
+    categorySnapshot = initialCategorySnapshot();
+    categoryErrors = {};
+    loadLabelPreferences(id);
+    resetMessageQuery();
+    void loadLabels(id);
+    void loadCategoryViews();
+  }
+
+  function applyMailboxFilter(ids: string[]) {
+    if (!user || !ids.length) return;
+    mailboxFilter = ids.length === connectedMailboxes.length ? null : ids;
+    switchMailbox(ids.includes(selectedMailbox) ? selectedMailbox : ids[0]);
+    selectLabelShortcut(null);
+    showAllMailboxes = mailboxFilter === null || ids.length > 1;
+    sessionStorage.setItem(`mailbit.selectedMailbox.${user.id}`, showAllMailboxes ? allMailboxOption : ids[0]);
+    sessionStorage.setItem(`mailbit.mailboxFilter.${user.id}`, JSON.stringify(mailboxFilter));
   }
 
   function editLabelPreferences(mode: "sidebar" | "view") {
@@ -315,7 +354,10 @@
     if (cursor) paginationError = "";
     const activeFolder = folder;
     if (manual) refreshStatus = `Refreshing ${mailFolders[activeFolder].label.toLowerCase()}…`;
-    if (!cursor && !hasMessagePage) mailboxStatus = "Loading messages…";
+    if (!cursor && !hasMessagePage) {
+      mailboxStatus = "Loading messages…";
+      mailboxState = "loading";
+    }
     const mailboxId = selectedMailbox;
     const readSnapshot = readTracker.snapshot();
     const correctionRevision = categoryCorrections.snapshot();
@@ -395,6 +437,7 @@
         nextCursor = result.nextCursor;
       }
       hasMessagePage = true;
+      mailboxState = "ready";
       mailboxStatus = messages.length ? "" : queryLabels.length
         ? (nextCursor ? "More messages to check" : "No messages match these labels")
         : mailFolders[activeFolder].emptyStatus;
@@ -433,7 +476,7 @@
       if (!mounted || selectedMailbox !== mailboxId || folder !== activeFolder || view !== categoryView || revision !== messageQueryRevision) return;
       const message = error instanceof Error ? error.message : "Could not load messages.";
       if (cursor) paginationError = `Could not load more messages. ${message}`;
-      else if (!hasMessagePage) mailboxStatus = message;
+      else if (!hasMessagePage) { mailboxStatus = message; mailboxState = "error"; }
       if (!cursor && (manual || hasMessagePage)) refreshStatus = `Could not refresh ${mailFolders[activeFolder].label.toLowerCase()}. ${message}`;
     } finally {
       loadingMore = false;
@@ -491,23 +534,36 @@
         const result = await request<{ mailboxes: Mailbox[] }>("/v1/mailboxes");
         if (!mounted) return;
         mailboxes = result.mailboxes;
-        const connected = mailboxes.find((mailbox) => mailbox.connected);
+        const saved = sessionStorage.getItem(`mailbit.selectedMailbox.${session.user.id}`);
+        try {
+          const stored: unknown = JSON.parse(sessionStorage.getItem(`mailbit.mailboxFilter.${session.user.id}`) ?? "null");
+          if (Array.isArray(stored)) {
+            const valid = connectedMailboxes.filter(({ id }) => stored.includes(id)).map(({ id }) => id);
+            if (valid.length) mailboxFilter = valid;
+          } else if (saved && connectedMailboxes.some(({ id }) => id === saved)) mailboxFilter = [saved];
+        } catch { /* Use all connected mailboxes. */ }
+        showAllMailboxes = !saved || saved === allMailboxOption || !connectedMailboxes.some(({ id }) => id === saved);
+        const connected = visibleMailboxes.find(({ id }) => id === saved) ?? visibleMailboxes[0];
         if (connected) {
           selectedMailbox = connected.id;
           loadLabelPreferences(connected.id);
           void loadCategoryViews();
           await Promise.all([loadMessages(), loadLabels(connected.id)]);
         }
-        else mailboxStatus = mailboxes.length ? "Sign out and sign in again to grant mailbox access." : "No mailboxes are connected yet.";
+        else mailboxState = mailboxes.length ? "reconnect" : "connect";
       } catch (error) {
         if (!mounted) return;
         if (error instanceof ApiError && error.status === 401) await goto("/");
-        else mailboxStatus = error instanceof Error ? error.message : "Could not load your mailbox.";
+        else {
+          mailboxStatus = user ? "Could not load your mailboxes." : "Could not load your account.";
+          mailboxState = "error";
+        }
       }
     })();
 
     return () => {
       mounted = false;
+      clearTimeout(markReadTimer);
       window.removeEventListener("mailbit-session-change", sessionChanged);
       categoryRefreshController?.abort();
       window.clearInterval(timer);
@@ -539,17 +595,17 @@
     time: { label: "Time", icon: Clock },
     none: { label: "None", icon: List },
   };
-  const sortOptions = {
+  const sortOptions = $derived({
     newest: { label: "Newest first", icon: ArrowDownWideNarrow },
     oldest: { label: "Oldest first", icon: ArrowUpNarrowWide },
-    sender: { label: "Sender", icon: UserRound },
+    sender: { label: folder === "drafts" ? "Recipient" : "Sender", icon: UserRound },
     subject: { label: "Subject", icon: Type },
-  };
-  const rowFields = {
-    sender: { label: "Sender" },
+  });
+  const rowFields = $derived({
+    sender: { label: folder === "drafts" ? "Recipient" : "Sender" },
     attachments: { label: "Attachments", icon: Paperclip },
     time: { label: "Received time", icon: Clock },
-  } satisfies Record<string, { label: string; icon?: typeof Paperclip }>;
+  } satisfies Record<string, { label: string; icon?: typeof Paperclip }>);
 
   const inboxViewStorageKey = "mailbit.ui.inboxFilters";
   const defaultInboxView = {
@@ -622,14 +678,21 @@
       const direction = sortOrder === "oldest" ? 1 : -1;
       result.sort((a, b) => direction * (+a.message.receivedAt - +b.message.receivedAt));
     }
-    if (sortOrder === "sender" || sortOrder === "subject") {
-      const field = sortOrder;
-      result.sort((a, b) => a.message[field].localeCompare(b.message[field]));
+    if (sortOrder === "sender") {
+      result.sort((a, b) =>
+        listCorrespondent(a.message, folder).label.localeCompare(listCorrespondent(b.message, folder).label),
+      );
+    }
+    if (sortOrder === "subject") {
+      result.sort((a, b) => a.message.subject.localeCompare(b.message.subject));
     }
     return result;
   });
 
   const visibleGroups = $derived.by(() => {
+    if (grouping === "none") {
+      return visibleEntries.length > 0 ? [{ name: "All", entries: visibleEntries }] : [];
+    }
     const labels = grouping === "time"
       ? (sortOrder === "oldest" ? [...timeGroups].reverse() : timeGroups)
       : grouping === "label"
@@ -646,7 +709,7 @@
   });
 
   const categoryGroups = $derived(showCategorySubgroups
-    ? (grouping === "none" ? [{ name: "", entries: visibleEntries }] : visibleGroups)
+    ? visibleGroups
       .map((group) => ({
         ...group,
         key: groupKey(group.name),
@@ -660,7 +723,7 @@
   const navigationEntries = $derived(showCategorySubgroups
     ? categoryGroups.flatMap((group) => collapsedGroups.has(group.key) ? [] :
       group.categories.flatMap((category) => collapsedGroups.has(category.key) ? [] : category.entries))
-    : grouping === "none" ? visibleEntries : visibleGroups.flatMap((group) => group.entries));
+    : visibleGroups.flatMap((group) => group.entries));
 
   function clearFilters() {
     mailFilter = "all";
@@ -693,6 +756,7 @@
   let searchOpen = $state(false);
   let focusedMessage = $state<string | null>(null);
   let readerRequest = 0;
+  let markReadTimer: ReturnType<typeof setTimeout> | undefined;
   const activeMessage = $derived(messages.find((message) => message.id === focusedMessage));
   const activeMessageId = $derived(activeMessage?.id);
   const categoryError = $derived(focusedMessage ? categoryErrors[JSON.stringify([selectedMailbox, focusedMessage, categoryView])] ?? "" : "");
@@ -857,7 +921,7 @@
     const mailboxId = selectedMailbox;
     if (!targets.length || !mailboxId || actionPending) return;
     if (!canModify) {
-      readerStatus = "Sign out and sign in again to grant mailbox write access.";
+      readerStatus = "Reconnect this mailbox in Account settings to grant write access.";
       return;
     }
     actionPending = true;
@@ -933,7 +997,7 @@
   async function markMessageRead(mailboxId: string, messageId: string) {
     if (!mailboxes.find((mailbox) => mailbox.id === mailboxId)?.canModify) {
       if (mounted && selectedMailbox === mailboxId && focusedMessage === messageId) {
-        readStatus = "Could not mark this message as read. Sign out and sign in again to grant mailbox write access.";
+        readStatus = "Could not mark this message as read. Reconnect the mailbox in Account settings.";
       }
       return;
     }
@@ -950,7 +1014,7 @@
     } catch (error) {
       if (mounted && selectedMailbox === mailboxId && focusedMessage === messageId) {
         const detail = error instanceof ApiError && error.status === 403
-          ? " Sign out and sign in again to grant mailbox write access."
+          ? " Reconnect the mailbox in Account settings to grant write access."
           : error instanceof Error ? ` ${error.message}` : "";
         readStatus = `Could not mark this message as read.${detail}`;
       }
@@ -958,6 +1022,7 @@
   }
 
   async function revealMessage(index: number) {
+    clearTimeout(markReadTimer);
     searchOpen = false;
     overlayItem = null;
     const selected = messages[index];
@@ -1002,8 +1067,15 @@
         if (mounted && requestId === readerRequest && focusedMessage === selected.id && selectedMailbox === mailboxId) {
           bodyLoading = false;
         }
-        if (readingSettings.markRead === "opening" && mounted && selectedMailbox === mailboxId && (messages.find((message) => message.id === selected.id)?.unread ?? selected.unread)) {
-          void markMessageRead(mailboxId, selected.id);
+        if (mounted && requestId === readerRequest && focusedMessage === selected.id && selectedMailbox === mailboxId && readingSettings.markRead !== "manual") {
+          const mode = readingSettings.markRead;
+          const markIfStillOpen = () => {
+            if (mounted && requestId === readerRequest && focusedMessage === selected.id && selectedMailbox === mailboxId && readingSettings.markRead === mode && messages.find((message) => message.id === selected.id)?.unread) {
+              void markMessageRead(mailboxId, selected.id);
+            }
+          };
+          if (mode === "opening") markIfStillOpen();
+          else markReadTimer = setTimeout(markIfStillOpen, mode === "after5" ? 5_000 : 10_000);
         }
       } catch (error) {
         if (mounted && requestId === readerRequest && focusedMessage === selected.id && selectedMailbox === mailboxId) {
@@ -1036,9 +1108,12 @@
   ];
   let foldersOpen = $state(true);
   let overlayItem = $state<string | null>(null);
-  type ComposeDraftState = { key: string; title: string; to: string; subject: string; body: string; draftId?: string };
+  type ComposeDraftState = { key: string; to: string; subject: string; body: string; draftId?: string; mailboxId?: string };
+  const composeSenders = $derived(mailboxes.flatMap((mailbox) =>
+    mailbox.connected && mailbox.canSend && mailbox.email ? [{ id: mailbox.id, email: mailbox.email }] : [],
+  ));
   let composeDraft = $state<ComposeDraftState>({
-    key: "compose", title: "New message", to: "", subject: "", body: "",
+    key: "compose", to: "", subject: "", body: "",
   });
   const selectedItem = $derived(overlayItem ?? folderLabel);
   const isMailView = $derived(overlayItem === null);
@@ -1075,15 +1150,20 @@
     overlayItem = label;
   }
 
-  function openCompose(draft?: { title?: string; to?: string; subject?: string; body?: string }) {
+  function openCompose(draft?: { to?: string; subject?: string; body?: string }) {
+    const sender = composeSenders.find(({ id }) => id === selectedMailbox) ?? composeSenders[0];
     if (!draft) {
-      if (composeDraft.key !== "compose") composeDraft = { key: "compose", title: "New message", to: "", subject: "", body: "" };
+      if (composeDraft.key !== "compose") {
+        composeDraft = { key: "compose", mailboxId: sender?.id, to: "", subject: "", body: "" };
+      } else if (!composeSenders.some(({ id }) => id === composeDraft.mailboxId)) {
+        composeDraft = { ...composeDraft, mailboxId: sender?.id };
+      }
       overlayItem = "Compose";
       return;
     }
     composeDraft = {
       key: crypto.randomUUID(),
-      title: draft?.title ?? "New message",
+      mailboxId: sender?.id,
       to: draft?.to ?? "",
       subject: draft?.subject ?? "",
       body: draft?.body ?? "",
@@ -1094,13 +1174,13 @@
   function openReply() {
     const message = activeMessage;
     if (!message) return;
-    openCompose({ title: "Reply", ...buildReplyDraft(message, plainMessageText(message)) });
+    openCompose(buildReplyDraft(message, plainMessageText(message)));
   }
 
   function openForward() {
     const message = activeMessage;
     if (!message) return;
-    openCompose({ title: "Forward", ...buildForwardDraft(message, plainMessageText(message)) });
+    openCompose(buildForwardDraft(message, plainMessageText(message)));
   }
 
   async function composeFromRow(index: number, action: "reply" | "forward") {
@@ -1180,7 +1260,7 @@
         <span class="max-w-36 truncate text-xs text-destructive" aria-hidden="true" title={refreshStatus}>Refresh failed</span>
       {/if}
       <Button id="refresh-mailbox" variant="ghost" size="icon-sm" aria-label={`Refresh ${folderLabel.toLowerCase()}`} title={`Refresh ${folderLabel.toLowerCase()}`} disabled={!selectedMailbox || loading} onclick={() => loadMessages(undefined, true)}>
-        <RefreshCw />
+        <RefreshCw class={loading && !loadingMore ? "animate-spin" : undefined} />
       </Button>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger
@@ -1222,7 +1302,7 @@
             <DropdownMenu.RadioItem value="1"><Inbox class="text-muted-foreground" />Standard</DropdownMenu.RadioItem>
             {#each categoryViews.filter((view) => view.version !== 1) as view (view.version)}
               <DropdownMenu.RadioItem value={String(view.version)}>
-                {#if view.builtin}<List class="text-muted-foreground" />{:else}<Sparkles class="text-muted-foreground" />{/if}
+                {#if view.builtin}<List class="text-muted-foreground" />{:else}<Wand2 class="text-muted-foreground" />{/if}
                 <span class="truncate" title={view.builtin ? undefined : view.prompt ?? undefined}>{viewName(view)}</span>
               </DropdownMenu.RadioItem>
             {/each}
@@ -1236,7 +1316,7 @@
           {/if}
           <DropdownMenu.Item disabled={!selectedMailboxDetails?.connected} onSelect={() => {
             if (selectedMailboxDetails) aiFilterMailbox = selectedMailboxDetails.id;
-          }}><Sparkles class="text-muted-foreground" />Create AI view</DropdownMenu.Item>
+          }}><Wand2 class="text-muted-foreground" />Create AI view</DropdownMenu.Item>
           {#if categoryViews.some((view) => !view.builtin && view.version !== 1)}
             <DropdownMenu.Sub>
               <DropdownMenu.SubTrigger><Trash2 class="text-muted-foreground" />Delete a view</DropdownMenu.SubTrigger>
@@ -1414,7 +1494,6 @@
 
 {#snippet mailList()}
   <MailList
-    {grouping}
     {visibleEntries}
     {visibleGroups}
     {showCategorySubgroups}
@@ -1427,6 +1506,7 @@
     {senderPhotos}
     isChecked={(id) => checkedMessages.has(id)}
     emptyStatus={mailboxStatus}
+    {mailboxState}
     emptyFolder={currentFolder}
     listLabel={currentFolder.listLabel}
     {hasFilters}
@@ -1436,6 +1516,7 @@
     {loadingMore}
     paginationPaused={loading && !loadingMore}
     onclearfilters={clearFilters}
+    onretry={() => { if (selectedMailbox) void loadMessages(); else window.location.reload(); }}
     onloadmore={() => { if (nextCursor) void loadMessages(nextCursor); }}
     onselect={revealMessage}
     oncheckedchange={setChecked}
@@ -1454,12 +1535,11 @@
         {canSend}
         canSave={canModify}
         fromLabel={selectedMailboxDetails?.email ?? user?.email ?? ""}
-        title="Edit draft"
         draftId={id}
         slot={`draft:${id}`}
         ondiscard={() => { focusedMessage = null; }}
         onqueued={openSentAfterSend}
-        onrestore={() => restoreQueuedDraft(path, { key: `draft:${id}`, draftId: id, title: "Edit draft", to: "", subject: "", body: "" })}
+        onrestore={() => restoreQueuedDraft(path, { key: `draft:${id}`, draftId: id, to: "", subject: "", body: "" })}
       />
     {/key}
   {:else}
@@ -1469,6 +1549,7 @@
     messageId={focusedMessage}
     mailboxId={selectedMailbox}
     folderLabel={folderLabel}
+    {folder}
     senderPhoto={activeSenderPhoto}
     {readerStatus}
     {readStatus}
@@ -1531,11 +1612,17 @@
       <Sidebar.Group class="p-0 pt-7">
         <Sidebar.GroupLabel class={desktopSidebarLabelClass}>Mailbox</Sidebar.GroupLabel>
         <Sidebar.GroupContent>
+          {#if !selectedMailbox && user}
+            <a href="/settings?section=account" class="mb-2 flex items-center gap-2 rounded-md bg-primary/15 px-2 py-1.5 text-sm font-medium text-primary hover:bg-primary/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+              <span>{mailboxes.length ? "Manage mailboxes" : "Set up a mailbox"}</span>
+              <ChevronRight class="ml-auto size-4 shrink-0" aria-hidden="true" />
+            </a>
+          {/if}
           <Sidebar.Menu class="gap-0">
             <Sidebar.MenuItem>
               <Sidebar.MenuButton isActive={!shortcut && selectedItem === "Inbox"} aria-pressed={!shortcut && selectedItem === "Inbox"} onclick={() => openMailboxItem("Inbox")} class={desktopSidebarRowClass}>
                 <Inbox /><span>Inbox</span>
-                {#if folder === "inbox"}
+                {#if folder === "inbox" && !showCombinedList}
                   <span class="ml-auto text-xs font-normal text-muted-foreground tabular-nums">{unreadCount}</span>
                 {/if}
               </Sidebar.MenuButton>
@@ -1587,6 +1674,36 @@
         </Sidebar.MenuItem>
         {#if user}
           {@const account = user}
+          {#if connectedMailboxes.length}
+            <Sidebar.MenuItem>
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger>
+                  {#snippet child({ props })}
+                    <Sidebar.MenuButton {...props} class={desktopSidebarRowClass}>
+                      <Inbox /><span class="flex-1">Mailboxes</span><ChevronsUpDown aria-hidden="true" />
+                    </Sidebar.MenuButton>
+                  {/snippet}
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content side="top" align="start" class="w-64">
+                  <DropdownMenu.Item onSelect={() => applyMailboxFilter(connectedMailboxes.map(({ id }) => id))}>Show all</DropdownMenu.Item>
+                  <DropdownMenu.Separator />
+                  {#each connectedMailboxes as mailbox (mailbox.id)}
+                    {@const checked = visibleMailboxes.some(({ id }) => id === mailbox.id)}
+                    <DropdownMenu.CheckboxItem
+                      {checked}
+                      disabled={checked && visibleMailboxes.length === 1}
+                      onSelect={(event) => event.preventDefault()}
+                      onCheckedChange={(next) => applyMailboxFilter(next
+                        ? [...visibleMailboxes.map(({ id }) => id), mailbox.id]
+                        : visibleMailboxes.filter(({ id }) => id !== mailbox.id).map(({ id }) => id))}
+                    >
+                      <span class="truncate">{mailbox.email || (mailbox.provider === "google" ? "Gmail" : "Outlook")}</span>
+                    </DropdownMenu.CheckboxItem>
+                  {/each}
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+            </Sidebar.MenuItem>
+          {/if}
           <Sidebar.MenuItem>
             <DropdownMenu.Root>
               <DropdownMenu.Trigger>
@@ -1597,10 +1714,8 @@
                       <Avatar.Fallback>{(account.name.trim() || account.email).split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</Avatar.Fallback>
                     </Avatar.Root>
                     <div class="grid min-w-0 flex-1 text-left leading-tight">
-                      <span class="truncate font-medium">{account.name || account.email}</span>
-                      <span class="truncate text-xs text-muted-foreground">{account.email}</span>
+                      <span class="truncate font-medium">{account.name.trim() || "Account"}</span>
                     </div>
-                    <ChevronsUpDown class="ml-auto shrink-0 text-muted-foreground" />
                   </Sidebar.MenuButton>
                 {/snippet}
               </DropdownMenu.Trigger>
@@ -1633,10 +1748,14 @@
     ></div>
   </Sidebar.Root>
   <Sidebar.Inset class="min-h-0 min-w-0 overflow-hidden border border-border/70 text-foreground md:peer-data-[variant=inset]:mt-0 md:peer-data-[variant=inset]:mb-0 md:peer-data-[variant=inset]:mr-0 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-0">
-    {#if !isMailView || !splitView}
+    {#if !isMailView || (!splitView && !showCombinedList)}
       {@render mailboxHeader()}
     {/if}
-    {#if isMailView}
+    {#if isMailView && showCombinedList}
+      {#key JSON.stringify([routeFolder, visibleMailboxes.map(({ id }) => id)])}
+        <AllMailboxes accounts={visibleMailboxes} folder={routeFolder} title={folderLabel} />
+      {/key}
+    {:else if isMailView}
       <div class="flex min-h-0 min-w-0 flex-1">
         {#if splitView}
           <Resizable.PaneGroup direction="horizontal">
@@ -1664,23 +1783,31 @@
         {/if}
       </div>
     {:else if selectedItem === "Compose" && selectedMailbox}
+      {@const sender = mailboxes.find((mailbox) => mailbox.id === (composeDraft.mailboxId ?? selectedMailbox))}
+      {@const senderId = sender?.id ?? ""}
       <div class="min-h-0 min-w-0 flex-1">
-        {#key JSON.stringify([selectedMailbox, composeDraft.key])}
-          {@const draft = composeDraft}
+        {#key JSON.stringify([senderId, composeDraft.key])}
+          {@const draft = { ...composeDraft, mailboxId: senderId }}
           {@const path = currentFolder.path}
           <ComposeView
-            mailboxId={selectedMailbox}
-            {canSend}
-            canSave={canModify}
+            mailboxId={senderId}
+            canSend={sender?.connected && sender.canSend}
+            canSave={sender?.connected && sender.canModify}
             slot={composeDraft.key}
             draftId={composeDraft.draftId}
-            fromLabel={selectedMailboxDetails?.email ?? user?.email ?? ""}
-            title={composeDraft.title}
+            fromLabel={sender?.email ?? ""}
+            fromOptions={composeSenders}
+            onfromchange={(mailboxId, fields) => {
+              composeDraft = { ...fields, mailboxId, key: crypto.randomUUID() };
+            }}
             initialTo={composeDraft.to}
             initialSubject={composeDraft.subject}
             initialBody={composeDraft.body}
             ondiscard={() => { overlayItem = null; }}
-            onqueued={openSentAfterSend}
+            onqueued={() => {
+              if (senderId === selectedMailbox) openSentAfterSend();
+              else overlayItem = null;
+            }}
             onrestore={() => restoreQueuedDraft(path, draft)}
           />
         {/key}
@@ -1771,15 +1898,16 @@
     <Command.Empty>No results found.</Command.Empty>
     <Command.Group heading="Emails">
       {#each messages as message, index (message.id)}
+        {@const correspondent = listCorrespondent(message, folder)}
         <Command.Item
           value={`message-${index}`}
-          keywords={[message.sender, message.subject, message.preview, ...(message.label ? [message.label] : []), ...(message.attachments ?? [])]}
+          keywords={[correspondent.label, message.sender, message.subject, message.preview, ...(message.to ?? []), ...(message.label ? [message.label] : []), ...(message.attachments ?? [])]}
           onSelect={() => revealMessage(index)}
         >
           <Mail />
           <div class="min-w-0">
             <div class="truncate">{message.subject}</div>
-            <div class="truncate text-xs text-muted-foreground">{message.sender} · {message.label}</div>
+            <div class="truncate text-xs text-muted-foreground">{correspondent.label} · {message.label}</div>
           </div>
         </Command.Item>
       {/each}

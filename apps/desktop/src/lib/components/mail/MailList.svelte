@@ -10,7 +10,7 @@
   import { Badge } from "$lib/components/ui/badge";
   import { Checkbox } from "$lib/components/ui/checkbox";
   import { Skeleton } from "$lib/components/ui/skeleton";
-  import { ChevronRight, ListFilter, MailWarning, Paperclip } from "@lucide/svelte";
+  import { ChevronRight, ListFilter, MailPlus, MailWarning, Paperclip } from "@lucide/svelte";
   import type { MailFolder } from "./folders";
   import MailEmptyState from "./MailEmptyState.svelte";
   import MessageCategoryBadge from "./MessageCategoryBadge.svelte";
@@ -20,6 +20,7 @@
   import {
     formatReceived,
     hasAttachments,
+    listCorrespondent,
     sampleLabels,
     senderInitials,
     type MessageEntry,
@@ -27,7 +28,6 @@
   } from "./types";
 
   let {
-    grouping,
     visibleEntries,
     visibleGroups,
     showCategorySubgroups,
@@ -40,6 +40,7 @@
     senderPhotos = {},
     isChecked,
     emptyStatus,
+    mailboxState,
     emptyFolder,
     listLabel = "Messages",
     hasFilters = false,
@@ -49,13 +50,13 @@
     paginationError = "",
     sparsePagination = false,
     onclearfilters,
+    onretry,
     onloadmore,
     onselect,
     oncheckedchange,
     ongroupcheckedchange,
     rowMenu,
   }: {
-    grouping: string;
     visibleEntries: MessageEntry[];
     visibleGroups: MessageGroup[];
     showCategorySubgroups: boolean;
@@ -68,6 +69,7 @@
     senderPhotos?: Record<string, string | null>;
     isChecked: (id: string) => boolean;
     emptyStatus: string;
+    mailboxState: "loading" | "ready" | "error" | "connect" | "reconnect";
     emptyFolder: MailFolder;
     listLabel?: string;
     hasFilters?: boolean;
@@ -77,6 +79,7 @@
     paginationError?: string;
     sparsePagination?: boolean;
     onclearfilters: () => void;
+    onretry: () => void;
     onloadmore: () => void;
     onselect: (index: number) => void;
     oncheckedchange: (id: string, checked: boolean, extend?: boolean) => void;
@@ -85,7 +88,7 @@
   } = $props();
 
   const keyboardHelpId = $props.id();
-  const showListSkeleton = $derived(visibleEntries.length === 0 && emptyStatus.startsWith("Loading"));
+  const showListSkeleton = $derived(visibleEntries.length === 0 && mailboxState === "loading");
 
   function observeEnd(sentinel: HTMLElement) {
     let active = true;
@@ -128,7 +131,7 @@
 {#snippet categorySections(categories: (MessageGroup & { key: string })[])}
   {#each categories as category (category.key)}
     <Collapsible.Root open={isGroupOpen(category.key)} onOpenChange={(open) => ongroupopenchange(category.key, open)} class="px-2">
-      <div class={["sticky z-10 -mx-2 bg-background px-2", grouping === "none" ? "top-0" : "top-10"]}>
+      <div class="sticky top-10 z-10 -mx-2 bg-background px-2">
         {@render groupHeader(category, true)}
       </div>
       <Collapsible.Content>
@@ -139,14 +142,15 @@
 {/snippet}
 
 {#snippet senderAvatar(message: MessageEntry["message"], size: "sm" | "default" = "sm")}
+  {@const correspondent = listCorrespondent(message, emptyFolder.id)}
   {#if uiSettings.mailListAvatars === "always" || (uiSettings.mailListAvatars === "photos" && senderPhotos[message.id])}
     <Avatar.Root {size} class={["shrink-0", size === "sm" ? "size-5" : "size-8"]} aria-hidden="true">
       {#if senderPhotos[message.id]}
         <Avatar.Image src={senderPhotos[message.id]!} alt="" />
       {/if}
       {#if uiSettings.mailListAvatars === "always"}
-        <Avatar.Fallback class={[size === "sm" ? "text-[9px]" : "text-xs", senderColorClass(message.sender, message.senderEmail)]}>
-          {senderInitials(message.sender)}
+        <Avatar.Fallback class={[size === "sm" ? "text-[9px]" : "text-xs", senderColorClass(correspondent.label, correspondent.email)]}>
+          {senderInitials(correspondent.label)}
         </Avatar.Fallback>
       {/if}
     </Avatar.Root>
@@ -158,10 +162,11 @@
   size: "sm" | "default" = "sm",
   wrapperClass = "",
 )}
+  {@const correspondent = listCorrespondent(message, emptyFolder.id)}
   {#if visibleFields.includes("sender")}
     <span class={["inline-flex min-w-0 items-center gap-1.5", wrapperClass]}>
       {@render senderAvatar(message, size)}
-      <span class="min-w-0 flex-1 truncate" title={message.sender}>{message.sender}</span>
+      <span class="min-w-0 flex-1 truncate" title={correspondent.label}>{correspondent.label}</span>
     </span>
   {/if}
 {/snippet}
@@ -186,6 +191,7 @@
   <ul aria-label={label} class="py-1">
     {#each items as { message, index } (message.id)}
       {@const preview = message.preview?.trim() ?? ""}
+      {@const showSnippet = uiSettings.mailListSnippets.checked}
       <li id={`message-${index}`} animate:flip={{ duration: prefersReducedMotion.current ? 0 : 160 }}>
       <ContextMenu.Root>
       <ContextMenu.Trigger>
@@ -221,17 +227,33 @@
             {/if}
             <span class="flex min-w-0 flex-1 flex-col gap-0.5">
               <span class="flex min-w-0 items-center gap-2">
-                <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>{message.subject}</span>
+                {#if visibleFields.includes("sender")}
+                  {@const correspondent = listCorrespondent(message, emptyFolder.id)}
+                  <span
+                    class={[
+                      "min-w-0 truncate",
+                      showSnippet ? "max-w-[40%] shrink-0" : "flex-1",
+                      junkText,
+                      { "font-medium": message.unread },
+                    ]}
+                    title={correspondent.label}
+                  >{correspondent.label}</span>
+                {/if}
+                {#if showSnippet}
+                  <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>{message.subject}</span>
+                {/if}
                 {@render messageMeta(message)}
               </span>
-              <span class="flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground">
+              <span class={["flex min-w-0 items-baseline gap-2", showSnippet && "text-xs text-muted-foreground"]}>
                 <span class={["min-w-0 flex-1 truncate", junkText]}>
-                  {#if uiSettings.mailListSnippets.checked && preview}
-                    {preview}
-                  {:else if visibleFields.includes("sender")}
-                    <span class="block truncate" title={message.sender}>{message.sender}</span>
+                  {#if showSnippet}
+                    {#if preview}
+                      {preview}
+                    {:else}
+                      &nbsp;
+                    {/if}
                   {:else}
-                    &nbsp;
+                    <span class={[{ "font-medium": message.unread }]}>{message.subject}</span>
                   {/if}
                 </span>
                 {#if visibleFields.includes("time")}
@@ -244,10 +266,10 @@
           <button id={`open-message-${index}`} type="button" data-message-row aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-2" onkeydown={navigateRows} onclick={() => onselect(index)}>
             <span class={["size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
             {@render senderField(message, "sm", `hidden min-w-0 flex-[0_1_20%] max-w-60 sm:inline-flex ${junkText || "text-muted-foreground"}`)}
-            <span class="min-w-0 flex-1">
-              <span class={["block truncate", junkText, { "font-medium": message.unread }]}>{message.subject}</span>
+            <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>
+              {message.subject}
               {#if uiSettings.mailListSnippets.checked && preview}
-                <span class={["block truncate text-xs", junkText || "text-muted-foreground"]}>{preview}</span>
+                <span class={junkText || "font-normal text-muted-foreground"}>{' '}-{' '}{preview}</span>
               {/if}
             </span>
             {@render messageMeta(message)}
@@ -282,9 +304,19 @@
             <Skeleton class="size-8 shrink-0 rounded-full" />
           {/if}
           <div class="min-w-0 flex-1 space-y-1.5 pt-0.5">
-            <Skeleton class="h-3.5" style="width: {52 + ((index * 17) % 36)}%" />
+            <div class="flex min-w-0 items-center gap-2">
+              {#if visibleFields.includes("sender")}
+                <Skeleton class="h-3.5 w-16 shrink-0" />
+              {/if}
+              {#if uiSettings.mailListSnippets.checked}
+                <Skeleton class="h-3.5 flex-1" style="width: {52 + ((index * 17) % 36)}%" />
+              {/if}
+            </div>
             <div class="flex items-center gap-2">
-              <Skeleton class="h-3 flex-1" style="width: {40 + ((index * 13) % 30)}%" />
+              <Skeleton
+                class={["flex-1", uiSettings.mailListSnippets.checked ? "h-3" : "h-3.5"]}
+                style="width: {40 + ((index * 13) % 30)}%"
+              />
               <Skeleton class="h-3 w-8 shrink-0" />
             </div>
           </div>
@@ -295,12 +327,7 @@
             {/if}
             <Skeleton class="hidden h-3.5 w-20 shrink-0 sm:block" />
           {/if}
-          <div class="min-w-0 flex-1 space-y-1.5">
-            <Skeleton class="h-3.5" style="width: {52 + ((index * 17) % 36)}%" />
-            {#if uiSettings.mailListSnippets.checked}
-              <Skeleton class="h-3" style="width: {40 + ((index * 13) % 30)}%" />
-            {/if}
-          </div>
+          <Skeleton class="h-3.5 min-w-0 flex-1" style="width: {58 + ((index * 19) % 38)}%" />
           {#if visibleFields.includes("time")}
             <Skeleton class="h-3 w-12 shrink-0" />
           {/if}
@@ -319,34 +346,35 @@
     </div>
   {:else if visibleEntries.length === 0}
     {@const folderIsEmpty = emptyStatus === emptyFolder.emptyStatus}
+    {@const connecting = mailboxState === "connect" || mailboxState === "reconnect"}
+    {@const filtered = mailboxState === "ready" && hasFilters && (folderIsEmpty || emptyStatus === "")}
+    {@const labelEmpty = mailboxState === "ready" && !folderIsEmpty && emptyStatus !== ""}
     <MailEmptyState
-      icon={hasFilters ? ListFilter : folderIsEmpty ? emptyFolder.icon : MailWarning}
-      title={hasFilters ? "No matching messages" : emptyStatus}
-      description={hasFilters ? "Try changing your filters to see more messages." : folderIsEmpty ? emptyFolder.emptyDescription : undefined}
-      class="min-h-64 py-12"
+      icon={connecting ? MailPlus : mailboxState === "error" ? MailWarning : filtered || labelEmpty ? ListFilter : emptyFolder.icon}
+      title={connecting ? (mailboxState === "connect" ? "Connect a mailbox" : "Reconnect your mailbox") : filtered ? "No matching messages" : emptyStatus}
+      description={connecting ? "Connect a mailbox in Account settings to see your messages." : filtered ? "Try changing your filters to see more messages." : mailboxState === "ready" && folderIsEmpty ? emptyFolder.emptyDescription : undefined}
+      class="min-h-full py-12"
       announce
     >
-      {#if hasFilters}
+      {#if connecting}
+        <a href="/settings?section=account" class="mt-4 inline-flex items-center gap-2 rounded-md bg-primary/15 px-3 py-2 text-sm font-medium text-primary hover:bg-primary/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">Account settings <ChevronRight class="size-4" aria-hidden="true" /></a>
+      {:else if mailboxState === "error"}
+        <Button variant="outline" size="sm" class="mt-4" onclick={onretry}>Retry</Button>
+      {:else if filtered}
         <Button variant="outline" size="sm" class="mt-4" onclick={onclearfilters}>Clear filters</Button>
       {/if}
     </MailEmptyState>
   {:else if showCategorySubgroups}
     {#each categoryGroups as group (group.key)}
-      {#if grouping === "none"}
-        {@render categorySections(group.categories)}
-      {:else}
-        <Collapsible.Root open={isGroupOpen(group.key)} onOpenChange={(open) => ongroupopenchange(group.key, open)} class="px-2">
-          <div class="sticky top-0 z-20 -mx-2 bg-background px-2 pt-2">
-            {@render groupHeader(group)}
-          </div>
-          <Collapsible.Content>
-            {@render categorySections(group.categories)}
-          </Collapsible.Content>
-        </Collapsible.Root>
-      {/if}
+      <Collapsible.Root open={isGroupOpen(group.key)} onOpenChange={(open) => ongroupopenchange(group.key, open)} class="px-2">
+        <div class="sticky top-0 z-20 -mx-2 bg-background px-2 pt-2">
+          {@render groupHeader(group)}
+        </div>
+        <Collapsible.Content>
+          {@render categorySections(group.categories)}
+        </Collapsible.Content>
+      </Collapsible.Root>
     {/each}
-  {:else if grouping === "none"}
-    <div class="p-2">{@render messageRows(visibleEntries, "Messages")}</div>
   {:else}
     {#each visibleGroups as group (group.name)}
       <Collapsible.Root open={true} class="px-2">

@@ -102,7 +102,7 @@ export const mailListAvatarModes = {
 const avatars = preference<keyof typeof mailListAvatarModes>(
   "mailListAvatars",
   mailListAvatarModes,
-  "always",
+  "photos",
   (raw) => (raw === "true" ? "always" : raw === "false" ? "never" : null),
   "mailListAvatars",
 );
@@ -125,11 +125,11 @@ export const appearanceModes = {
 } as const;
 
 function initialPrimaryColor(): PrimaryColorId {
-  if (!browser) return "default";
+  if (!browser) return "blue";
   try {
     return loadPrimaryColor(localStorage);
   } catch {
-    return "default";
+    return "blue";
   }
 }
 
@@ -142,7 +142,32 @@ export function applyPrimaryColor(id: PrimaryColorId = primaryColor) {
 
 if (browser) applyPrimaryColor();
 
+const fontStorageKey = "mailbit.ui.fontFamily";
+function initialFontFamily(): string {
+  if (!browser) return "";
+  try { return localStorage.getItem(fontStorageKey) ?? ""; } catch { return ""; }
+}
+let fontFamily = $state(initialFontFamily());
+
+export function applyFontFamily() {
+  if (!browser) return;
+  if (fontFamily) {
+    document.documentElement.style.setProperty("--app-font", `${JSON.stringify(fontFamily)}, system-ui, sans-serif`);
+  } else {
+    document.documentElement.style.removeProperty("--app-font");
+  }
+}
+if (browser) applyFontFamily();
+
 export const uiSettings = {
+  get fontFamily() { return fontFamily; },
+  setFontFamily(value: string) {
+    fontFamily = value;
+    if (browser) {
+      try { localStorage.setItem(fontStorageKey, value); } catch { /* Keep the in-memory preference. */ }
+    }
+    applyFontFamily();
+  },
   get appearance() { return userPrefersMode.current; },
   setAppearance(value: string) {
     if (value === "system" || value === "light" || value === "dark") {
@@ -168,7 +193,7 @@ export const uiSettings = {
   setMailListView: view.set,
   get mailListDensity() { return density.value; },
   setMailListDensity: density.set,
-  mailListLabels: togglePreference("mailListLabels", false),
+  mailListLabels: togglePreference("mailListLabels", true),
   mailListSnippets: togglePreference("mailListSnippets", false),
   get mailListAvatars() { return avatars.value; },
   setMailListAvatars: avatars.set,

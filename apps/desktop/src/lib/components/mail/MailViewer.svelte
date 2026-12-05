@@ -6,7 +6,7 @@
   import * as Avatar from "$lib/components/ui/avatar";
   import { Badge } from "$lib/components/ui/badge";
   import { Skeleton } from "$lib/components/ui/skeleton";
-  import { Archive, Trash2, Clock, Star, Tag, Tags, ChevronUp, ChevronDown, Paperclip, Reply, Forward, MailOpen, Mail } from "@lucide/svelte";
+  import { Archive, Trash2, Clock, Star, Tag, Tags, ChevronUp, ChevronDown, Paperclip, Reply, Forward, MailOpen, Mail, FileText } from "@lucide/svelte";
   import { privacySettings } from "$lib/settings/privacy.svelte";
   import { readingSettings, readingTextScale } from "$lib/settings/reading.svelte";
   import EmailBody from "./EmailBody.svelte";
@@ -17,12 +17,14 @@
   import { htmlToText } from "./html-to-text";
   import { senderColorClass } from "./sender-colors";
   import { formatReceived, messageCategoryLabel, sampleLabels, senderInitials, type MailLabel, type Message } from "./types";
+  import type { MailFolderId } from "./folders";
 
   let {
     message = undefined,
     messageId = null,
     mailboxId = "",
     folderLabel = "Inbox",
+    folder = undefined,
     senderPhoto = null,
     readerStatus = "",
     readStatus = "",
@@ -54,6 +56,7 @@
     messageId?: string | null;
     mailboxId?: string;
     folderLabel?: string;
+    folder?: MailFolderId;
     senderPhoto?: string | null;
     readerStatus?: string;
     readStatus?: string;
@@ -85,8 +88,8 @@
   let readerHeading: HTMLHeadingElement | undefined = $state();
   let categoryMenuOpen = $state(false);
   const busy = $derived(actionPending || bodyLoading || !message);
-  const modifyTitle = $derived(canModify ? undefined : "Sign out and sign in again to grant mailbox write access");
-  const sendTitle = $derived(canSend ? undefined : "Sign out and sign in again to grant send access");
+  const modifyTitle = $derived(canModify ? undefined : "Reconnect this mailbox in Account settings to grant write access");
+  const sendTitle = $derived(canSend ? undefined : "Reconnect this mailbox in Account settings to grant send access");
   const starred = $derived(Boolean(message?.starred));
   const activeLabelIds = $derived(new Set(message?.labelIds ?? []));
   const hasCategory = $derived(Boolean(messageCategoryLabel(message?.category, categories)));
@@ -94,6 +97,7 @@
   const visibleLabelCount = $derived(3 - Number(hasCategory) - Number(Boolean(message?.label)));
   const overflowLabels = $derived(appliedLabels.slice(visibleLabelCount));
   const textScale = $derived(readingTextScale[readingSettings.textSize]);
+  const isDrafts = $derived(folder === "drafts");
   const plainBody = $derived.by(() => {
     if (!readingSettings.plainText || !message) return "";
     if (message.body != null) return message.body;
@@ -283,7 +287,7 @@
     <div class="mx-auto max-w-4xl p-3 sm:p-5">
       <header class="grid gap-4 px-6 pt-6">
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h1 id="message-subject" tabindex="-1" bind:this={readerHeading} class="min-w-0 text-2xl font-semibold tracking-tight break-words">{message.subject}</h1>
+          <h1 id="message-subject" tabindex="-1" bind:this={readerHeading} class="min-w-0 text-2xl font-medium tracking-normal break-words">{message.subject}</h1>
           <div class="flex min-w-0 flex-wrap gap-2">
             <MessageCategoryBadge category={message.category} {categories} fallback={!message.label && appliedLabels.length === 0 ? folderLabel : undefined} />
             {#if message.label}<Badge variant="secondary" class={sampleLabels[message.label]}>{message.label}</Badge>{/if}
@@ -315,7 +319,7 @@
         {#key messageId}
           <Collapsible.Root>
             <div class="flex items-start gap-3">
-              <Avatar.Root aria-hidden="true">
+              <Avatar.Root class="self-center" aria-hidden="true">
                 {#if senderPhoto}<Avatar.Image src={senderPhoto} alt="" />{/if}
                 <Avatar.Fallback class={senderColorClass(message.sender, message.senderEmail)}>{senderInitials(message.sender)}</Avatar.Fallback>
               </Avatar.Root>
@@ -388,5 +392,10 @@
     </div>
   </article>
 {:else if showEmpty}
-  <MailEmptyState icon={Mail} title="Your reading space" description="Select an email to read it here." class="h-full" />
+  <MailEmptyState
+    icon={isDrafts ? FileText : Mail}
+    title={isDrafts ? "Your draft space" : "Your reading space"}
+    description={isDrafts ? "Select a draft to edit it here." : "Select an email to read it here."}
+    class="h-full"
+  />
 {/if}

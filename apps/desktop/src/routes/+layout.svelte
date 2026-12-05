@@ -9,8 +9,6 @@
   import { ModeWatcher } from "mode-watcher";
   import { Toaster } from "$lib/components/ui/sonner";
 
-  import SendFlight from "$lib/components/mail/SendFlight.svelte";
-
   let { children } = $props();
 
   applyPrimaryColor();
@@ -54,4 +52,3 @@
   </main>
 {/if}
 <Toaster position="bottom-right" />
-<SendFlight />

@@ -22,8 +22,8 @@
 
 :root {
 	/* Fallbacks until ui settings apply the selected accent. */
-	--brand-primary: oklch(0.546 0 0);
-	--brand-primary-dark: oklch(0.72 0 0);
+	--brand-primary: oklch(0.546 0.18 250);
+	--brand-primary-dark: oklch(0.72 0.14 250);
 
 	--background: #fcfcfc;
 
@@ -157,7 +157,7 @@
 
 @theme inline {
 
-	--font-sans: system-ui, sans-serif;
+	--font-sans: var(--app-font, system-ui, sans-serif);
 
 	--color-sidebar-ring: var(--sidebar-ring);
 

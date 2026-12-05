@@ -8,7 +8,7 @@
 <Item.Root size="sm" role="listitem" class="rounded-none">
   <Item.Content>
     <Item.Title id="reading-size-label">Message text size</Item.Title>
-    <Item.Description id="reading-size-description">Adjust the size of message content on this device.</Item.Description>
+    <Item.Description id="reading-size-description">Adjust the size of message text.</Item.Description>
   </Item.Content>
   <Item.Actions>
     <Select.Root type="single" value={readingSettings.textSize} onValueChange={readingSettings.setTextSize}>
@@ -37,7 +37,7 @@
 <Item.Root size="sm" role="listitem" class="rounded-none">
   <Item.Content>
     <Item.Title id="mark-read-label">Mark as read</Item.Title>
-    <Item.Description id="mark-read-description">Choose whether opening a message marks it read. Manual mode uses the reader toolbar.</Item.Description>
+    <Item.Description id="mark-read-description">Choose when a message is marked as read.</Item.Description>
   </Item.Content>
   <Item.Actions>
     <Select.Root type="single" value={readingSettings.markRead} onValueChange={readingSettings.setMarkRead}>

@@ -8,6 +8,8 @@ export type CategorizationProgress = {
   completed: number;
   pending: number;
   failed: number;
+  discovery?: { discovered: number; done: boolean; error: string | null } | null;
+  syncError?: string | null;
   taxonomy: Taxonomy;
 };
 

@@ -13,6 +13,7 @@
   import { getSessionToken, request } from "$lib/api";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
+  import * as Select from "$lib/components/ui/select";
   import { Textarea } from "$lib/components/ui/textarea";
   import { extractEmail, parseRecipients, validateCompose } from "./compose";
   import { queueSend } from "./undo-send";
@@ -22,10 +23,11 @@
     mailboxId,
     canSend = false,
     fromLabel = "",
+    fromOptions = [],
+    onfromchange,
     initialTo = "",
     initialSubject = "",
     initialBody = "",
-    title = "New message",
     draftId,
     slot = "compose",
     canSave = false,
@@ -36,10 +38,11 @@
     mailboxId: string;
     canSend?: boolean;
     fromLabel?: string;
+    fromOptions?: { id: string; email: string }[];
+    onfromchange?: (id: string, fields: DraftFields) => void;
     initialTo?: string;
     initialSubject?: string;
     initialBody?: string;
-    title?: string;
     draftId?: string;
     slot?: string;
     canSave?: boolean;
@@ -59,10 +62,10 @@
   let errorField = $state<"to" | "subject" | "body" | null>(null);
   let toInput: HTMLInputElement | null = $state(null);
   let bodyInput: HTMLTextAreaElement | null = $state(null);
-  let sendButton: HTMLButtonElement | null = $state(null);
+  let composePage: HTMLDivElement | null = $state(null);
   let ready = $state(false);
   let editable = $state(true);
-  let session: DraftSession;
+  let session: DraftSession = $state.raw({ });
   let original: DraftFields;
   let key: string;
   let finished = false;
@@ -70,8 +73,20 @@
   const canSubmit = $derived(ready && editable && (!draftId || canSave) && canSend && Boolean(mailboxId));
   const fieldsDisabled = $derived(!ready || !editable);
   const disabledReason = $derived(
-    canSend ? "" : "Sign out and sign in again to grant send access.",
+    canSend ? "" : "Connect a mailbox with send access in Account settings.",
   );
+  // Keep the stored and sent message in plain-text quote format while presenting
+  // the original message as a separate, editable quotation.
+  const replyQuote = $derived.by(() => {
+    const match = body.match(/^([\s\S]*?)([^\n]* wrote:)\n((?:>[^\n]*(?:\n|$))+)$/);
+    if (!match) return null;
+    return { reply: match[1], intro: match[2], text: match[3].replace(/\n$/, "").split("\n").map((line) => line.replace(/^> ?/, "")).join("\n") };
+  });
+
+  function updateReplyQuote(reply: string, intro: string, text: string) {
+    const separator = reply.endsWith("\n") ? "" : "\n";
+    body = `${reply}${separator}${intro}\n${text.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")}`;
+  }
 
   onMount(() => {
     let mounted = true;
@@ -149,7 +164,7 @@
     };
   });
 
-  function send() {
+  async function send() {
     if (!canSubmit || finished) return;
     const result = validateCompose({ to, subject, body });
     if (!result.ok) {
@@ -165,18 +180,21 @@
     const path = session.id ? draftPath(session.id) + "/send" : `/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/send`;
     const restore = onrestore;
     playSendSound();
-    const bounds = sendButton?.getBoundingClientRect();
-    if (bounds) {
-      window.dispatchEvent(new CustomEvent("mailbit-send-flight", {
-        detail: { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 },
-      }));
-    }
     finished = true;
+    ready = false;
     session.fields = fields;
     session.dirty = true;
     session.error = undefined;
     let release!: () => void;
     session.pending = new Promise<void>((resolve) => { release = resolve; });
+    const page = composePage;
+    if (page && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const flight = page.animate([
+        { transform: "translateY(0)", opacity: 1 },
+        { transform: "translateY(-100%)", opacity: 0 },
+      ], { duration: 320, easing: "cubic-bezier(0.5, 0, 0.85, 0.55)", fill: "forwards" });
+      await flight.finished.catch(() => {});
+    }
     queueSend(async () => {
       try {
         if (token !== getSessionToken()) throw new Error("Send canceled because mailbox access changed.");
@@ -197,7 +215,7 @@
       release();
       if (token === getSessionToken()) restore?.();
     });
-    onqueued?.();
+    if (page?.isConnected) onqueued?.();
   }
 
   function handleKeydown(event: KeyboardEvent) {
@@ -210,13 +228,10 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="flex h-full min-h-0 flex-col" onkeydown={handleKeydown}>
+<div bind:this={composePage} class="flex h-full min-h-0 flex-col bg-background" onkeydown={handleKeydown}>
   <div class="flex h-10 shrink-0 items-center justify-between gap-2 bg-background px-3">
-    <div class="flex items-center gap-2">
-      <Button variant="ghost" size="icon-sm" aria-label="Close compose" title="Close compose" onclick={() => ondiscard?.()}><X /></Button>
-      <span class="text-sm text-muted-foreground">{title}</span>
-    </div>
-    <Button bind:ref={sendButton} size="sm" disabled={!canSubmit} title={disabledReason || "Send (⌘/Ctrl+Enter)"} onclick={send}><Send /> Send</Button>
+    <Button variant="ghost" size="icon-sm" aria-label="Close compose" title="Close compose" onclick={() => ondiscard?.()}><X /></Button>
+    <Button size="sm" disabled={!canSubmit} title={disabledReason || "Send (⌘/Ctrl+Enter)"} onclick={send}><Send /> Send</Button>
   </div>
 
   <div class="min-h-0 flex-1 overflow-y-auto">
@@ -237,10 +252,28 @@
           />
         </div>
         <div class="grid gap-2 text-sm">
-          {#if fromLabel}
+          {#if fromLabel || fromOptions.length}
             <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
               <span class="text-muted-foreground">From:</span>
-              <span class="min-w-0 break-all">{fromLabel}</span>
+              {#if onfromchange && fromOptions.some((option) => option.id !== mailboxId) && ready && !session.id}
+                <Select.Root type="single" value={mailboxId} onValueChange={(id) => {
+                  if (id === mailboxId || !fromOptions.some((option) => option.id === id)) return;
+                  finished = true;
+                  sessions.delete(key);
+                  onfromchange?.(id, { to, subject, body });
+                }}>
+                  <Select.Trigger size="sm" aria-label="From address" class="w-fit max-w-full">
+                    <span class="truncate">{fromLabel || "Choose an address"}</span>
+                  </Select.Trigger>
+                  <Select.Content>
+                    {#each fromOptions as option (option.id)}
+                      <Select.Item value={option.id} label={option.email}>{option.email}</Select.Item>
+                    {/each}
+                  </Select.Content>
+                </Select.Root>
+              {:else}
+                <span class="min-w-0 break-all">{fromLabel}</span>
+              {/if}
             </div>
           {/if}
           <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
@@ -268,6 +301,29 @@
       </header>
       <section aria-label="Message body" class="flex flex-1 flex-col px-6 py-7">
         <label class="sr-only" for="compose-body">Message</label>
+        {#if replyQuote}
+        <Textarea
+          id="compose-body"
+          bind:ref={bodyInput}
+          value={replyQuote.reply}
+          oninput={(event) => updateReplyQuote(event.currentTarget.value, replyQuote!.intro, replyQuote!.text)}
+          class="min-h-14 resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 shadow-none focus-visible:ring-2 dark:bg-transparent [field-sizing:content]"
+          placeholder="Write your message…"
+          aria-invalid={errorField === "body"}
+          aria-describedby={errorField === "body" ? "compose-error" : undefined}
+          disabled={fieldsDisabled}
+        ></Textarea>
+        <p class="text-sm leading-7">{replyQuote.intro}</p>
+        <div class="mt-2 border-l-2 border-border pl-4">
+          <Textarea
+            aria-label="Quoted message"
+            value={replyQuote.text}
+            oninput={(event) => updateReplyQuote(replyQuote!.reply, replyQuote!.intro, event.currentTarget.value)}
+            class="min-h-7 w-full resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 text-muted-foreground shadow-none focus-visible:ring-2 dark:bg-transparent [field-sizing:content]"
+            disabled={fieldsDisabled}
+          ></Textarea>
+        </div>
+        {:else}
         <Textarea
           id="compose-body"
           bind:ref={bodyInput}
@@ -278,6 +334,7 @@
           aria-describedby={errorField === "body" ? "compose-error" : undefined}
           disabled={fieldsDisabled}
         ></Textarea>
+        {/if}
       </section>
     </div>
   </div>

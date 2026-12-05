@@ -24,19 +24,19 @@ test("a choice persists and is restored, with safe fallbacks", () => {
     getItem: (key) => entries.get(key) ?? null,
     setItem: (key, value) => entries.set(key, value),
   };
-  expect(loadPrimaryColor(storage)).toBe("default");
+  expect(loadPrimaryColor(storage)).toBe("blue");
   for (const id of primaryColorIds) {
     savePrimaryColor(storage, id);
     expect(entries.get(primaryColorStorageKey)).toBe(id);
     expect(loadPrimaryColor(storage)).toBe(id);
   }
   entries.set(primaryColorStorageKey, "invalid");
-  expect(loadPrimaryColor(storage)).toBe("default");
+  expect(loadPrimaryColor(storage)).toBe("blue");
   const unavailable = {
     getItem() { throw new Error("storage unavailable"); },
     setItem() { throw new Error("storage unavailable"); },
   };
-  expect(loadPrimaryColor(unavailable)).toBe("default");
+  expect(loadPrimaryColor(unavailable)).toBe("blue");
   expect(() => savePrimaryColor(unavailable, "blue")).not.toThrow();
 });
 

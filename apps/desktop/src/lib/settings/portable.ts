@@ -5,7 +5,7 @@ const choices = {
   mailListDensity: ["comfortable", "balanced", "compact"],
   mailListAvatars: ["always", "photos", "never"],
   readingTextSize: ["small", "normal", "large"],
-  markRead: ["opening", "manual"],
+  markRead: ["opening", "after5", "after10", "manual"],
 } as const;
 
 export type PortableSettings = {
@@ -20,12 +20,12 @@ export type PortableKey = keyof PortableSettings;
 
 export const portableDefaults: PortableSettings = {
   appearance: "system",
-  primaryColor: "default",
+  primaryColor: "blue",
   mailListDensity: "balanced",
-  mailListAvatars: "always",
+  mailListAvatars: "photos",
   readingTextSize: "normal",
   markRead: "opening",
-  mailListLabels: false,
+  mailListLabels: true,
   mailListSnippets: false,
   plainTextReading: false,
 };

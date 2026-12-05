@@ -23,9 +23,9 @@ export function isPrimaryColor(value: unknown): value is PrimaryColorId {
 export function loadPrimaryColor(storage: Pick<Storage, "getItem">): PrimaryColorId {
   try {
     const stored = storage.getItem(primaryColorStorageKey);
-    return isPrimaryColor(stored) ? stored : "default";
+    return isPrimaryColor(stored) ? stored : "blue";
   } catch {
-    return "default";
+    return "blue";
   }
 }
 

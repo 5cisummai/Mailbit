@@ -1,46 +1,45 @@
 <script lang="ts">
   import { Input } from "$lib/components/ui/input";
+  import { Kbd } from "$lib/components/ui/kbd";
   import { filterShortcuts } from "$lib/shortcuts";
 
   let query = $state("");
   let shortcuts = $derived(filterShortcuts(query));
+  let groups = $derived([...new Set(shortcuts.map((shortcut) => shortcut.context))]);
+
+  const keyLabels: Record<string, string> = {
+    Command: "⌘", Control: "Ctrl", "Up arrow": "↑", "Down arrow": "↓",
+    "Left arrow": "←", "Right arrow": "→", Enter: "↵", Space: "Space",
+  };
 </script>
 
-<div class="space-y-5">
-  <p class="text-sm text-muted-foreground">
-    Single-letter command shortcuts and shortcut customization are not supported.
-  </p>
-
-  <div class="space-y-2">
-    <label for="shortcut-search" class="text-sm font-medium">Search shortcuts</label>
-    <Input
-      id="shortcut-search"
-      type="search"
-      placeholder="Search by action, key, or context"
-      bind:value={query}
-    />
-  </div>
+<div class="flex flex-col gap-6">
+  <Input type="search" placeholder="Search shortcuts…" aria-label="Search shortcuts" bind:value={query} />
 
   {#if shortcuts.length > 0}
-    <ul class="overflow-hidden rounded-xl bg-card text-card-foreground shadow-xs ring-1 ring-foreground/10">
-      {#each shortcuts as shortcut (shortcut.id)}
-        <li class="flex flex-col gap-2 border-b border-border/70 p-4 last:border-b-0 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-          <div class="min-w-0 space-y-1">
-            <h2 class="text-sm font-medium">{shortcut.title}</h2>
-            <p class="text-sm text-muted-foreground">{shortcut.description}</p>
-            <p class="text-xs text-muted-foreground">{shortcut.context}</p>
-          </div>
-          <kbd class="w-fit shrink-0 rounded-md border border-border bg-muted px-2 py-1 font-mono text-xs">{shortcut.keys}</kbd>
-        </li>
-      {/each}
-    </ul>
+    {#each groups as group (group)}
+      <section class="flex flex-col gap-2" aria-label={group}>
+        <h2 class="text-sm font-medium text-muted-foreground">{group}</h2>
+        <ul class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,280px),1fr))] gap-x-6 gap-y-1">
+          {#each shortcuts.filter((shortcut) => shortcut.context === group) as shortcut (shortcut.id)}
+            <li class="flex min-h-10 min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1" title={shortcut.description}>
+              <span class="min-w-0 text-sm">{shortcut.title}</span>
+              <span class="flex flex-wrap items-center gap-1" aria-label={shortcut.keys}>
+                {#each shortcut.keys.split(" / ") as alternative, index (index)}
+                  {#if index > 0}<span class="text-xs text-muted-foreground" aria-hidden="true">or</span>{/if}
+                  <span class="inline-flex gap-1" aria-hidden="true">
+                    {#each alternative.split(" + ") as key, keyIndex (keyIndex)}
+                      <Kbd>{keyLabels[key] ?? key}</Kbd>
+                    {/each}
+                  </span>
+                {/each}
+              </span>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/each}
   {:else}
-    <p role="status" class="rounded-xl bg-card p-4 text-sm text-muted-foreground ring-1 ring-foreground/10">
-      {#if query.trim()}
-        No shortcuts match your search. Try a different action, key, or context.
-      {:else}
-        No shortcuts are available.
-      {/if}
-    </p>
+    <p role="status" class="text-sm text-muted-foreground">No shortcuts found.</p>
   {/if}
 </div>

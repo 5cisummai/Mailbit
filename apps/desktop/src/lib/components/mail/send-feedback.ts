@@ -16,17 +16,25 @@ export function playSendSound() {
         return undefined;
       });
     void Promise.all([swoosh, resume]).then(([buffer]) => {
-        if (!buffer || context.state !== "running") return;
-        const source = context.createBufferSource();
-        const volume = context.createGain();
-        volume.gain.value = 0.28;
-        source.buffer = buffer;
-        source.connect(volume).connect(context.destination);
-        source.onended = () => {
-          source.disconnect();
-          volume.disconnect();
-        };
-        source.start();
+      if (!buffer || context.state !== "running") return;
+      const source = context.createBufferSource();
+      const volume = context.createGain();
+      const start = context.currentTime;
+      const leadIn = 0.38;
+      volume.gain.setValueAtTime(0, start);
+      volume.gain.linearRampToValueAtTime(0.20, start + 0.008);
+      // The sample has reverb baked in. Fade its tail without cutting off the attack.
+      volume.gain.setValueAtTime(0.20, start + 0.28);
+      volume.gain.linearRampToValueAtTime(0, start + 0.78);
+      source.buffer = buffer;
+      source.playbackRate.value = 1.25;
+      source.connect(volume).connect(context.destination);
+      source.onended = () => {
+        source.disconnect();
+        volume.disconnect();
+      };
+      source.start(start, leadIn);
+      source.stop(start + 0.78);
     }).catch(() => {});
   } catch {
     // Audio is optional feedback.

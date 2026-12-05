@@ -9,6 +9,8 @@ export const readingTextSizes = {
 
 export const markReadOptions = {
   opening: "When opened",
+  after5: "After 5 seconds",
+  after10: "After 10 seconds",
   manual: "Manually",
 } as const;
 

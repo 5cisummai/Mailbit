@@ -36,38 +36,57 @@
     try {
       if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
       await navigator.clipboard.writeText(formatDiagnostics(version, platform));
-      if (mounted) copyStatus = "Diagnostics copied.";
+      if (mounted) copyStatus = "Copied to clipboard.";
     } catch {
       if (mounted) copyStatus = "Could not copy diagnostics. You can copy the version and platform shown above.";
     }
   }
 </script>
 
-<Item.Group class="overflow-hidden rounded-xl bg-card text-card-foreground shadow-xs ring-1 ring-foreground/10">
-  <Item.Root size="sm" role="listitem" class="rounded-none">
-    <Item.Content>
-      <Item.Title>Mailbit version</Item.Title>
-      <Item.Description>{version}{preview ? " · Browser preview" : ""}</Item.Description>
-    </Item.Content>
-  </Item.Root>
-  <Item.Separator />
-  <Item.Root size="sm" role="listitem" class="rounded-none">
-    <Item.Content>
-      <Item.Title>Platform</Item.Title>
-      <Item.Description>{platform}</Item.Description>
-    </Item.Content>
-  </Item.Root>
-  <Item.Separator />
-  <Item.Root size="sm" role="listitem" class="rounded-none">
-    <Item.Content>
-      <Item.Title>Diagnostics</Item.Title>
-      <Item.Description class="line-clamp-none">
-        Copy only the app version and platform. This does not include account details, tokens, or mail contents.
-      </Item.Description>
-      {#if copyStatus}<p class="text-sm text-muted-foreground" role="status">{copyStatus}</p>{/if}
-    </Item.Content>
-    <Item.Actions>
-      <Button variant="outline" size="sm" disabled={!ready} onclick={copyDiagnostics}>Copy diagnostics</Button>
-    </Item.Actions>
-  </Item.Root>
-</Item.Group>
+<div class="flex flex-col gap-6">
+  <section aria-labelledby="app-details-heading" class="flex flex-col gap-2">
+    <h2 id="app-details-heading" class="text-sm font-medium text-muted-foreground">App details</h2>
+    <Item.Group class="overflow-hidden rounded-xl bg-card text-card-foreground shadow-xs ring-1 ring-foreground/10">
+      <Item.Root size="sm" role="listitem" class="rounded-none">
+        <Item.Content><Item.Title>Version</Item.Title></Item.Content>
+        <Item.Actions><span class="text-sm text-muted-foreground">{version}{preview ? " · Browser preview" : ""}</span></Item.Actions>
+      </Item.Root>
+      <Item.Separator />
+      <Item.Root size="sm" role="listitem" class="rounded-none">
+        <Item.Content><Item.Title>Platform</Item.Title></Item.Content>
+        <Item.Actions><span class="text-sm text-muted-foreground">{platform}</span></Item.Actions>
+      </Item.Root>
+    </Item.Group>
+  </section>
+
+  <section aria-labelledby="troubleshooting-heading" class="flex flex-col gap-2">
+    <h2 id="troubleshooting-heading" class="text-sm font-medium text-muted-foreground">Troubleshooting</h2>
+    <Item.Group class="overflow-hidden rounded-xl bg-card text-card-foreground shadow-xs ring-1 ring-foreground/10">
+      <Item.Root size="sm" role="listitem" class="rounded-none">
+        <Item.Content>
+          <Item.Title>Copy diagnostics</Item.Title>
+          <Item.Description class="line-clamp-none">
+            Copy your app version and platform to share when getting help.
+          </Item.Description>
+          {#if copyStatus}<p class="text-sm text-muted-foreground" role="status">{copyStatus}</p>{/if}
+        </Item.Content>
+        <Item.Actions>
+          <Button variant="outline" size="sm" disabled={!ready} onclick={copyDiagnostics}>Copy</Button>
+        </Item.Actions>
+      </Item.Root>
+    </Item.Group>
+  </section>
+
+  <section aria-labelledby="legal-heading" class="flex flex-col gap-2">
+    <h2 id="legal-heading" class="text-sm font-medium text-muted-foreground">Legal</h2>
+    <Item.Group class="overflow-hidden rounded-xl bg-card text-card-foreground shadow-xs ring-1 ring-foreground/10">
+      <Item.Root size="sm" role="listitem" class="rounded-none">
+        <Item.Content><Item.Title><a href="#">Privacy Policy</a></Item.Title></Item.Content>
+      </Item.Root>
+      <Item.Separator />
+      <Item.Root size="sm" role="listitem" class="rounded-none">
+        <Item.Content><Item.Title><a href="#">Terms of Service</a></Item.Title></Item.Content>
+      </Item.Root>
+    </Item.Group>
+  </section>
+</div>

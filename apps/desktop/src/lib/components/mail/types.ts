@@ -80,6 +80,18 @@ export function senderInitials(sender: string) {
   return letters.toUpperCase() || "?";
 }
 
+/** Person shown in the message list: recipients for drafts, otherwise the sender. */
+export function listCorrespondent(message: Pick<Message, "sender" | "senderEmail" | "to">, folderId?: string) {
+  if (folderId === "drafts") {
+    const recipients = message.to?.map((value) => value.trim()).filter(Boolean) ?? [];
+    return {
+      label: recipients.length ? recipients.join(", ") : "(No recipient)",
+      email: null as string | null,
+    };
+  }
+  return { label: message.sender, email: message.senderEmail ?? null };
+}
+
 const now = new Date();
 const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 

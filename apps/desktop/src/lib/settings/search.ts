@@ -5,7 +5,7 @@ export const settingsSections = [
   { id: "mail-list", title: "Mail list" },
   { id: "reading", title: "Reading" },
   { id: "privacy", title: "Privacy" },
-  { id: "smart-features", title: "Smart features" },
+  { id: "smart-features", title: "AI features" },
   { id: "shortcuts", title: "Keyboard shortcuts" },
   { id: "account", title: "Account" },
   { id: "about", title: "About" },
