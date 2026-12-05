@@ -28,7 +28,12 @@ export MAILBIT_TEST_RUNNER=1
 export AI_CLASSIFICATION_MAX_MICROS=10000
 export AI_PROPOSAL_MAX_MICROS=25000
 unset STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET STRIPE_PLUS_PRICE_ID STRIPE_PRO_PRICE_ID BILLING_RETURN_URL
-unset GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET MICROSOFT_CLIENT_ID MICROSOFT_CLIENT_SECRET
+export GOOGLE_CLIENT_ID="mailbit-fixture-google"
+export GOOGLE_CLIENT_SECRET="mailbit-fixture-google-secret"
+export MICROSOFT_CLIENT_ID="mailbit-fixture-microsoft"
+export MICROSOFT_CLIENT_SECRET="mailbit-fixture-microsoft-secret"
+export CORS_ORIGIN="http://localhost:1420"
+unset AI_GATEWAY_API_KEY VERCEL_OIDC_TOKEN
 
 ready=0
 for _ in $(seq 1 60); do
@@ -43,5 +48,5 @@ if [[ "$ready" != 1 ]]; then
   exit 1
 fi
 
-bun run db:migrate
-bun test "$@"
+bun --no-env-file run db:migrate
+bun --no-env-file test "$@"
