@@ -3,7 +3,7 @@ import { captureCloudEvent } from "../lib/analytics";
 import { readPayload, removePayloads, savePayload } from "./categorization-payloads";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { account } from "../db/auth-schema";
-import { listMessages, MailError, offlineProviderToken, type Mailbox } from "./mail";
+import { listMessages, MailError, offlineProviderToken } from "./mail";
 import { db } from "../db/client";
 import { categorizationBackfill as backfill, categorizationSync as sync, categorizationItem as item, categorizationMailbox as mailbox, categorizationOverride as override, categorizationView as view } from "../db/app-schema";
 import { actionCategories, boundedSummary, classify, defaultCategories, fallbackCategory, titleCaseCategory, type Category, type CategoryDefinition, type Summary } from "./categorization";

@@ -6,6 +6,7 @@
     "dev": "bun --watch src/index.ts",
     "dev:setup": "docker compose up -d --wait postgres && bun run db:migrate && bun run dev",
     "start": "bun src/index.ts",
+    "lint": "oxlint --deny-warnings src tests",
     "typecheck": "tsc --noEmit",
     "db:generate-auth": "bun x auth@latest generate --config ./src/lib/auth.ts --output ./src/db/auth-schema.ts --adapter drizzle --dialect postgresql --yes",
     "db:generate": "drizzle-kit generate",
@@ -27,6 +28,7 @@
   "devDependencies": {
     "@types/bun": "^1.4.5",
     "drizzle-kit": "^0.31.11",
+    "oxlint": "^1.96.0",
     "typescript": "^7.0.2"
   }
 }

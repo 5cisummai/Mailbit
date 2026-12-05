@@ -1,0 +1,15 @@
+{
+  "overrides": [
+    {
+      "files": [
+        "src/routes/v1/mailboxes.ts",
+        "src/services/categorization.ts",
+        "src/services/mailbox-oauth.ts",
+        "src/services/mail.ts"
+      ],
+      "rules": {
+        "no-control-regex": "off"
+      }
+    }
+  ]
+}
