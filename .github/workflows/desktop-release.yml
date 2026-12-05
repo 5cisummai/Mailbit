@@ -4,6 +4,11 @@ on:
   push:
     tags: ["app-v*"]
   workflow_dispatch:
+    inputs:
+      unsigned_macos:
+        description: Build an unnotarized macOS test DMG without updater assets
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,7 +21,66 @@ env:
   MAILBIT_RELEASE_REPO: ${{ vars.MAILBIT_RELEASE_REPO }}
 
 jobs:
+  unsigned-macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.unsigned_macos
+    runs-on: macos-latest
+    env:
+      VITE_API_URL: ${{ vars.VITE_API_URL }}
+      VITE_DESKTOP_UPDATER: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Validate unsigned release configuration
+        working-directory: apps/desktop
+        run: bun scripts/configure-release.ts --unsigned-macos
+      - name: Build universal test DMG
+        working-directory: apps/desktop
+        run: |
+          bun install --frozen-lockfile
+          bun tauri build --target universal-apple-darwin --bundles app,dmg --config src-tauri/tauri.release.generated.json
+      - name: Verify the disk image and universal app
+        id: dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          if (( ${#dmgs[@]} != 1 )); then
+            echo "::error::Expected exactly one macOS DMG."
+            exit 1
+          fi
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "${dmgs[0]}"
+          trap 'hdiutil detach "$mount_dir"; rmdir "$mount_dir"' EXIT
+          app="$mount_dir/Mailbit.app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+          echo "path=${dmgs[0]}" >> "$GITHUB_OUTPUT"
+      - name: Upload to a separate test draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
+          DMG_PATH: ${{ steps.dmg.outputs.path }}
+        run: |
+          set -euo pipefail
+          if [[ "$(gh repo view "$MAILBIT_RELEASE_REPO" --json visibility --jq .visibility)" != PUBLIC ]]; then
+            echo "::error::MAILBIT_RELEASE_REPO must be public."
+            exit 1
+          fi
+          tag="${GITHUB_REF_NAME}-unsigned-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" "$DMG_PATH" --repo "$MAILBIT_RELEASE_REPO" \
+            --draft --prerelease --latest=false \
+            --title "Mailbit ${GITHUB_REF_NAME#app-} (unsigned macOS test build)" \
+            --notes "For testing only. No Apple Developer ID signature, notarization, or updater assets."
+          echo "Uploaded the universal DMG to the separate draft \`$tag\`." >> "$GITHUB_STEP_SUMMARY"
+
   draft:
+    if: github.event_name != 'workflow_dispatch' || !inputs.unsigned_macos
     runs-on: ubuntu-latest
     outputs:
       release-id: ${{ steps.release.outputs.id }}

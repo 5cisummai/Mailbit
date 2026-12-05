@@ -32,6 +32,17 @@ Tauri signs the updater package and uses the Developer ID identity to sign and n
 
 ## Release and verify
 
+For a macOS test build without Apple signing credentials, manually run the
+**Desktop release** workflow on the matching `app-v…` tag and select
+**unsigned_macos**. Set `MAILBIT_RELEASE_REPO`, `MAILBIT_RELEASE_TOKEN`, and
+`VITE_API_URL` as above; Apple credentials and updater keys are not required.
+CI verifies both CPU architectures and uploads only the DMG to a separate draft
+prerelease. The draft does not contain an updater feed and does not replace the
+signed release. These test builds are not notarized and Gatekeeper may block them.
+Tag pushes and manual runs without the option still require signing.
+
+For a signed release:
+
 1. Bump the desktop app version in `src-tauri/tauri.conf.json`. Use a version higher than any previously distributed build.
 2. Push the matching source tag, such as `app-v0.1.1`. To retry, re-run the workflow or dispatch it on that tag.
 3. Wait for the **Desktop release** workflow to pass, then publish the verified draft as the latest release in the public downloads repository.
