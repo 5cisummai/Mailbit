@@ -79,7 +79,7 @@
 						></span>
 						<span class="flex-1">{option.label}</span>
 						{#if !option.available}
-							<span class="text-xs text-muted-foreground">Soon</span>
+							<span class="text-xs text-muted-foreground">View releases</span>
 						{/if}
 					</DropdownMenu.Item>
 				{/each}

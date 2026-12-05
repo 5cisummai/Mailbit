@@ -8,14 +8,14 @@
 				<div>
 					<h2 class="text-sm font-normal text-muted-foreground">Explore</h2>
 					<ul class="mt-5 space-y-3 text-sm">
-						<li><a class="transition-colors hover:text-muted-foreground" href="#product">Features</a></li>
-						<li><a class="transition-colors hover:text-muted-foreground" href="#compatibility">Compatibility</a></li>
+						<li><a class="transition-colors hover:text-muted-foreground" href="/#product">Features</a></li>
+						<li><a class="transition-colors hover:text-muted-foreground" href="/#compatibility">Compatibility</a></li>
 					</ul>
 				</div>
 				<div>
 					<h2 class="text-sm font-normal text-muted-foreground">Mailbit</h2>
 					<ul class="mt-5 space-y-3 text-sm">
-						<li><a class="transition-colors hover:text-muted-foreground" href="#download">Download</a></li>
+						<li><a class="transition-colors hover:text-muted-foreground" href="/download">Download</a></li>
 						<li><a class="transition-colors hover:text-muted-foreground" href="/changelog">Changelog</a></li>
 						<li><a class="transition-colors hover:text-muted-foreground" href="/privacy">Privacy</a></li>
 						<li><a class="transition-colors hover:text-muted-foreground" href="/terms">Terms</a></li>

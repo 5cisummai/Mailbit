@@ -6,9 +6,9 @@
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 
 	const navLinks = [
-		{ label: 'Features', href: '#product' },
-		{ label: 'Compatibility', href: '#compatibility' },
-		{ label: 'Pricing', href: '#pricing' },
+		{ label: 'Features', href: '/#product' },
+		{ label: 'Compatibility', href: '/#compatibility' },
+		{ label: 'Pricing', href: '/#pricing' },
 	] as const;
 	const resources = [
 		{ label: 'Changelog', href: '/changelog' },
@@ -42,7 +42,7 @@
 		</nav>
 
 		<div class="flex items-center gap-2">
-			<Button href="#download" size="sm" class="rounded-full px-5">Download</Button>
+			<Button href="/download" size="sm" class="rounded-full px-5">Download</Button>
 
 			<div class="md:hidden">
 				<Sheet.Root bind:open={menuOpen}>

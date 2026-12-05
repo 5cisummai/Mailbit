@@ -61,7 +61,7 @@
 		<p class="mt-3 max-w-sm text-base text-muted-foreground">
 			Everything you need to get started.
 		</p>
-		<Button href="#contact" variant="secondary" class="mt-6 rounded-full px-5">Contact Us</Button>
+		<Button href="mailto:hello@getmailbit.app" variant="secondary" class="mt-6 rounded-full px-5">Contact Us</Button>
 	</div>
 
 	<div class="px-4 py-8 sm:px-8 sm:py-10 lg:px-10">

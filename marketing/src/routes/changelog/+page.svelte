@@ -56,8 +56,8 @@
 					{/each}
 				</ul>
 				<p class="mt-6 text-sm text-muted-foreground">
-					<a href="/#download" class="underline-offset-4 hover:text-foreground hover:underline">
-						Download for macOS
+					<a href="/download" class="underline-offset-4 hover:text-foreground hover:underline">
+						View downloads
 					</a>
 				</p>
 			</article>
