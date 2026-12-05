@@ -1,5 +1,5 @@
-/** Move focus between rendered message buttons without changing selection. */
-export function navigateRows(event: KeyboardEvent): void {
+/** Move focus between rendered message buttons, opening the destination in split view. */
+export function navigateRows(event: KeyboardEvent, openMessage = false): void {
   if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target !== event.currentTarget || !(event.currentTarget instanceof HTMLElement)) return;
   if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
@@ -37,5 +37,6 @@ export function navigateRows(event: KeyboardEvent): void {
   if (nextIndex !== index) {
     rows[nextIndex].focus({ preventScroll: true });
     rows[nextIndex].scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (openMessage && control === current) rows[nextIndex].click();
   }
 }

@@ -1287,7 +1287,7 @@
     }
   }
 
-  async function revealMessage(index: number) {
+  async function revealMessage(index: number, { keepListFocus = false } = {}) {
     clearTimeout(markReadTimer);
     searchOpen = false;
     overlayItem = null;
@@ -1301,7 +1301,7 @@
     if (folder === "drafts") return;
     void tick().then(() => {
       if (!mounted || requestId !== readerRequest || focusedMessage !== selected.id) return;
-      mailViewerRef?.focusSubject();
+      if (!keepListFocus) mailViewerRef?.focusSubject();
       document.getElementById(`message-${index}`)?.scrollIntoView({ block: "nearest" });
     });
     if (mailboxId) {
@@ -1805,7 +1805,8 @@
     onclearfilters={clearFilters}
     onretry={() => { if (selectedMailbox) void loadMessages(); else window.location.reload(); }}
     onloadmore={() => { if (nextCursor) void loadMessages(nextCursor); }}
-    onselect={revealMessage}
+    openOnNavigate={splitView}
+    onselect={(index) => revealMessage(index, { keepListFocus: splitView })}
     oncheckedchange={setChecked}
     ongroupcheckedchange={setGroupChecked}
     rowMenu={messageActions}

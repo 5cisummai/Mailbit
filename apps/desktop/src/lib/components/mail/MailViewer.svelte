@@ -169,6 +169,17 @@
     };
   }
 
+  function navigateFromSubject(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "ArrowUp" && onprevious) {
+      event.preventDefault();
+      if (canGoPrevious) onprevious();
+    } else if (event.key === "ArrowDown" && onnext) {
+      event.preventDefault();
+      if (canGoNext) onnext();
+    }
+  }
+
   export function focusSubject() {
     readerHeading?.focus({ preventScroll: true });
   }
@@ -295,7 +306,8 @@
     <div class="mx-auto max-w-4xl p-3 sm:p-5">
       <header class="grid gap-4 px-6 pt-6">
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h1 id="message-subject" tabindex="-1" bind:this={readerHeading} class="min-w-0 text-2xl font-medium tracking-normal break-words">{message.subject}</h1>
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions (the subject receives focus when opening a message) -->
+          <h1 id="message-subject" tabindex="-1" bind:this={readerHeading} aria-keyshortcuts={onprevious && onnext ? "ArrowUp ArrowDown" : undefined} onkeydown={navigateFromSubject} class="min-w-0 text-2xl font-medium tracking-normal break-words">{message.subject}</h1>
           <div class="flex min-w-0 flex-wrap gap-2">
             <MessageCategoryBadge category={message.category} {categories} fallback={!message.label && appliedLabels.length === 0 ? folderLabel : undefined} />
             {#if message.label}<Badge variant="secondary" class={sampleLabels[message.label]}>{message.label}</Badge>{/if}

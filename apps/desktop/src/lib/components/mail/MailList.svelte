@@ -8,6 +8,7 @@
   import { uiSettings } from "$lib/settings/ui.svelte";
   import { Button } from "$lib/components/ui/button";
   import { Badge } from "$lib/components/ui/badge";
+  import CheckIcon from "@lucide/svelte/icons/check";
   import { Checkbox } from "$lib/components/ui/checkbox";
   import { Skeleton } from "$lib/components/ui/skeleton";
   import { ChevronRight, Ellipsis, ListFilter, MailPlus, MailWarning, Paperclip } from "@lucide/svelte";
@@ -54,6 +55,7 @@
     onclearfilters,
     onretry,
     onloadmore,
+    openOnNavigate = false,
     onselect,
     oncheckedchange,
     ongroupcheckedchange,
@@ -85,6 +87,7 @@
     onclearfilters: () => void;
     onretry: () => void;
     onloadmore: () => void;
+    openOnNavigate?: boolean;
     onselect: (index: number) => void;
     oncheckedchange: (id: string, checked: boolean, extend?: boolean) => void;
     ongroupcheckedchange: (ids: string[], checked: boolean) => void;
@@ -98,6 +101,8 @@
   let menuId = $state<string>();
   let menuOrigin: HTMLElement | null = null;
   let list: HTMLElement;
+  // A native checkbox change event does not include modifier keys.
+  let shiftSelectPending = false;
   $effect.pre(() => {
     const entries = navigationEntries;
     const active = document.activeElement;
@@ -123,7 +128,13 @@
       menuId = id;
       return;
     }
-    navigateRows(event);
+    navigateRows(event, openOnNavigate);
+  }
+
+  function openRow(event: MouseEvent & { currentTarget: HTMLButtonElement }, index: number) {
+    // WebKit may leave focus on the previously focused control after a click.
+    event.currentTarget.focus({ preventScroll: true });
+    onselect(index);
   }
 
   function restoreMenuFocus(event: Event, id: string) {
@@ -258,88 +269,100 @@
           uiSettings.mailListDensity === "compact" ? "min-h-8" : comfortable ? "min-h-14" : "min-h-10",
           { "bg-muted": isChecked(message.id) || focusedMessageId === message.id },
         ]}>
-        <DropdownMenu.Root bind:open={() => menuId === message.id, (open) => {
-          if (open) {
-            menuOrigin = null;
-            menuId = message.id;
-          }
-          else if (menuId === message.id) menuId = undefined;
-        }}>
-          {#if comfortable}
-            <button id={`open-message-${index}`} type="button" data-message-row tabindex={tabIndex} onfocus={() => { lastFocusedId = message.id; }} aria-current={focusedMessageId === message.id ? "true" : undefined} aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 items-start gap-3 rounded text-left focus-visible:outline-2" onkeydown={(event) => rowKeydown(event, message.id)} onclick={() => onselect(index)}>
-              <span class={["mt-3 size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
-              {#if message.unread}<span class="sr-only">Unread</span>{/if}
-              {#if visibleFields.includes("sender")}
-                {@render senderAvatar(message, "default")}
-              {/if}
-              <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span class="flex min-w-0 items-center gap-2">
-                  {#if visibleFields.includes("sender")}
-                    {@const correspondent = listCorrespondent(message, emptyFolder.id)}
-                    <span
-                      class={[
-                        "min-w-0 truncate",
-                        showSnippet ? "max-w-[40%] shrink-0" : "flex-1",
-                        junkText,
-                        { "font-medium": message.unread },
-                      ]}
-                      title={correspondent.label}
-                    >{correspondent.label}</span>
-                  {/if}
-                  {#if showSnippet}
-                    <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>{message.subject}</span>
-                  {/if}
-                  {@render messageMeta(message)}
-                </span>
-                <span class={["flex min-w-0 items-baseline gap-2", showSnippet && "text-xs text-muted-foreground"]}>
-                  <span class={["min-w-0 flex-1 truncate", junkText]}>
-                    {#if showSnippet}
-                      {#if preview}
-                        {preview}
-                      {:else}
-                        &nbsp;
-                      {/if}
-                    {:else}
-                      <span class={[{ "font-medium": message.unread }]}>{message.subject}</span>
-                    {/if}
-                  </span>
-                  {#if visibleFields.includes("time")}
-                    <span class="shrink-0 tabular-nums">{formatReceived(message.receivedAt)}</span>
-                  {/if}
-                </span>
-              </span>
-            </button>
-          {:else}
-            <button id={`open-message-${index}`} type="button" data-message-row tabindex={tabIndex} onfocus={() => { lastFocusedId = message.id; }} aria-current={focusedMessageId === message.id ? "true" : undefined} aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-2" onkeydown={(event) => rowKeydown(event, message.id)} onclick={() => onselect(index)}>
-              <span class={["size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
-              {#if message.unread}<span class="sr-only">Unread</span>{/if}
-              {@render senderField(message, "sm", `hidden min-w-0 flex-[0_1_20%] max-w-60 sm:inline-flex ${junkText || "text-muted-foreground"}`)}
-              <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>
-                {message.subject}
-                {#if uiSettings.mailListSnippets.checked && preview}
-                  <span class={junkText || "font-normal text-muted-foreground"}>{' '}-{' '}{preview}</span>
-                {/if}
-              </span>
-              {@render messageMeta(message)}
-              {#if visibleFields.includes("time")}<span class="w-16 shrink-0 text-right text-xs text-muted-foreground">{formatReceived(message.receivedAt)}</span>{/if}
-            </button>
-          {/if}
+        <span class={["relative size-4 shrink-0 pointer-fine:opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-checked:opacity-100", comfortable && "mt-2.5"]}>
           <input
             type="checkbox"
             tabindex={tabIndex}
-            class={["-order-1 size-4 shrink-0 accent-primary pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 checked:opacity-100", comfortable && "mt-2.5"]}
+            class="peer block size-4 appearance-none rounded-[4px] border border-input checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-ring/50 dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
             aria-label={`Select ${message.subject}`}
             checked={isChecked(message.id)}
             onfocus={() => { lastFocusedId = message.id; }}
-            onclick={(event) => oncheckedchange(message.id, event.currentTarget.checked, event.shiftKey)}
+            onpointerdown={(event) => {
+              shiftSelectPending = event.shiftKey;
+            }}
+            onchange={(event) => {
+              const extend = shiftSelectPending;
+              shiftSelectPending = false;
+              oncheckedchange(message.id, event.currentTarget.checked, extend);
+            }}
             onkeydown={(event) => {
               if (event.shiftKey && event.key === " ") {
                 event.preventDefault();
                 if (!event.repeat) oncheckedchange(message.id, !isChecked(message.id), true);
-              } else rowKeydown(event, message.id);
+              } else {
+                rowKeydown(event, message.id);
+              }
             }}
           />
-          {#if rowMenu}
+          <CheckIcon aria-hidden="true" class="pointer-events-none absolute inset-px hidden size-3.5 text-primary-foreground peer-checked:block forced-colors:peer-checked:hidden" />
+        </span>
+        {#if comfortable}
+          <button id={`open-message-${index}`} type="button" data-message-row tabindex={tabIndex} onfocus={() => { lastFocusedId = message.id; }} aria-current={focusedMessageId === message.id ? "true" : undefined} aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 items-start gap-3 rounded text-left focus-visible:outline-2" onkeydown={(event) => rowKeydown(event, message.id)} onclick={(event) => openRow(event, index)}>
+            <span class={["mt-3 size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
+            {#if message.unread}<span class="sr-only">Unread</span>{/if}
+            {#if visibleFields.includes("sender")}
+              {@render senderAvatar(message, "default")}
+            {/if}
+            <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span class="flex min-w-0 items-center gap-2">
+                {#if visibleFields.includes("sender")}
+                  {@const correspondent = listCorrespondent(message, emptyFolder.id)}
+                  <span
+                    class={[
+                      "min-w-0 truncate",
+                      showSnippet ? "max-w-[40%] shrink-0" : "flex-1",
+                      junkText,
+                      { "font-medium": message.unread },
+                    ]}
+                    title={correspondent.label}
+                  >{correspondent.label}</span>
+                {/if}
+                {#if showSnippet}
+                  <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>{message.subject}</span>
+                {/if}
+                {@render messageMeta(message)}
+              </span>
+              <span class={["flex min-w-0 items-baseline gap-2", showSnippet && "text-xs text-muted-foreground"]}>
+                <span class={["min-w-0 flex-1 truncate", junkText]}>
+                  {#if showSnippet}
+                    {#if preview}
+                      {preview}
+                    {:else}
+                      &nbsp;
+                    {/if}
+                  {:else}
+                    <span class={[{ "font-medium": message.unread }]}>{message.subject}</span>
+                  {/if}
+                </span>
+                {#if visibleFields.includes("time")}
+                  <span class="shrink-0 tabular-nums">{formatReceived(message.receivedAt)}</span>
+                {/if}
+              </span>
+            </span>
+          </button>
+        {:else}
+          <button id={`open-message-${index}`} type="button" data-message-row tabindex={tabIndex} onfocus={() => { lastFocusedId = message.id; }} aria-current={focusedMessageId === message.id ? "true" : undefined} aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-2" onkeydown={(event) => rowKeydown(event, message.id)} onclick={(event) => openRow(event, index)}>
+            <span class={["size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
+            {#if message.unread}<span class="sr-only">Unread</span>{/if}
+            {@render senderField(message, "sm", `hidden min-w-0 flex-[0_1_20%] max-w-60 sm:inline-flex ${junkText || "text-muted-foreground"}`)}
+            <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>
+              {message.subject}
+              {#if uiSettings.mailListSnippets.checked && preview}
+                <span class={junkText || "font-normal text-muted-foreground"}> - {preview}</span>
+              {/if}
+            </span>
+            {@render messageMeta(message)}
+            {#if visibleFields.includes("time")}<span class="w-16 shrink-0 text-right text-xs text-muted-foreground">{formatReceived(message.receivedAt)}</span>{/if}
+          </button>
+        {/if}
+        {#if rowMenu}
+          <DropdownMenu.Root bind:open={() => menuId === message.id, (open) => {
+            if (open) {
+              menuOrigin = null;
+              menuId = message.id;
+            }
+            else if (menuId === message.id) menuId = undefined;
+          }}>
             <DropdownMenu.Trigger
               data-row-actions
               tabindex={tabIndex}
@@ -350,8 +373,8 @@
             <DropdownMenu.Content class="w-52" onCloseAutoFocus={(event) => restoreMenuFocus(event, message.id)}>
               {@render rowMenu({ message, index })}
             </DropdownMenu.Content>
-          {/if}
-        </DropdownMenu.Root>
+          </DropdownMenu.Root>
+        {/if}
       </li>
     {/each}
   </ul>
@@ -407,7 +430,7 @@
 {/snippet}
 
 <section bind:this={list} tabindex="-1" aria-label={listLabel} data-mail-list class="no-scrollbar scroll-pt-20 h-full min-w-0 flex-1 overflow-y-auto">
-  <span id={keyboardHelpId} class="sr-only">Use up and down arrow keys to move between messages, or Home and End to jump to the first or last message. Press Enter or Space to open. Tab to select the message{rowMenu ? " or open its actions" : ""}.</span>
+  <span id={keyboardHelpId} class="sr-only">Use Up and Down to move between messages, or Home and End to jump to the first or last message. {openOnNavigate ? "The reader follows your selection." : "Press Enter or Space to open."} Tab to select the message{rowMenu ? " or open its actions" : ""}.</span>
   {#if showListSkeleton}
     <div class="p-2">
       <span class="sr-only" role="status">Loading messages</span>

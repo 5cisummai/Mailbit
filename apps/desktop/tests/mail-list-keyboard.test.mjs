@@ -21,6 +21,7 @@ class Button {
   getClientRects() { return this.visible ? [{}] : []; }
   focus(options) { focused = this; this.focusOptions = options; }
   scrollIntoView(options) { this.scrollOptions = options; }
+  click() { this.opened = true; }
 }
 
 function setup(options = [{}, {}, {}]) {
@@ -30,7 +31,7 @@ function setup(options = [{}, {}, {}]) {
   return list.rows;
 }
 
-function press(row, key, overrides = {}) {
+function press(row, key, overrides = {}, openMessage = false) {
   const event = {
     key, target: row, currentTarget: row,
     defaultPrevented: false, isComposing: false,
@@ -38,7 +39,7 @@ function press(row, key, overrides = {}) {
     preventDefault() { this.defaultPrevented = true; },
     ...overrides,
   };
-  navigateRows(event);
+  navigateRows(event, openMessage);
   return event;
 }
 
@@ -62,6 +63,17 @@ test("arrows and Home/End move focus in rendered order without wrapping", () => 
   expect(focused).toBeNull();
   expect(press(last, "ArrowDown").defaultPrevented).toBe(true);
   expect(focused).toBeNull();
+});
+
+test("split view opens the destination and keeps focus on its message button", () => {
+  const [first, second, last] = setup();
+  press(first, "ArrowDown", {}, true);
+  expect(focused).toBe(second);
+  expect(second.opened).toBe(true);
+  press(second, "ArrowDown", {}, true);
+  expect(focused).toBe(last);
+  expect(last.opened).toBe(true);
+  expect(first.opened).toBeUndefined();
 });
 
 test("skips collapsed, hidden, disabled, transparent and nested-list rows", () => {
