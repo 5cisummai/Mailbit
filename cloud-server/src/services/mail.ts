@@ -237,7 +237,14 @@ function gmailMessage(data: any, includeBody: boolean): Message {
     labelIds: labelIds.filter((id) => !gmailSystemLabels.has(id)),
   };
   if (includeBody) {
-    const visit = (part: any) => { if (part?.body?.data) { if (part.mimeType === "text/plain" && !message.body) message.body = decode(part.body.data); if (part.mimeType === "text/html" && !message.html) message.html = decode(part.body.data); } for (const child of part?.parts ?? []) visit(child); };
+    const visit = (part: any) => {
+      if (!part || gmailPartAttachment(part)) return;
+      if (typeof part.body?.data === "string") {
+        if (part.mimeType === "text/plain" && message.body === undefined) message.body = decode(part.body.data);
+        if (part.mimeType === "text/html" && message.html === undefined) message.html = decode(part.body.data);
+      }
+      for (const child of part.parts ?? []) visit(child);
+    };
     visit(data.payload);
   }
   return message;
@@ -423,9 +430,21 @@ export async function listLabels(row: Mailbox, token: string): Promise<MailLabel
       .map((label: any) => ({ id: label.displayName, name: label.displayName }))
       .sort((a: MailLabel, b: MailLabel) => a.name.localeCompare(b.name));
   } catch (error) {
-    // Personal Microsoft accounts often deny masterCategories under Mail.Read.
-    if (error instanceof MailError && (error.status === 403 || error.status === 404)) return [];
-    throw error;
+    if (!(error instanceof MailError) || ![403, 404].includes(error.status)) throw error;
+    // Older connections have mail access without permission to read the category catalog.
+    const params = new URLSearchParams({
+      "$select": "categories",
+      "$orderby": "receivedDateTime desc",
+      "$top": "100",
+    });
+    const result = await providerFetch(graphBase + "?" + params, token);
+    const names = new Set<string>();
+    for (const message of result.value ?? []) {
+      for (const name of message.categories ?? []) {
+        if (typeof name === "string" && name.trim()) names.add(name);
+      }
+    }
+    return [...names].sort((a, b) => a.localeCompare(b)).map((name) => ({ id: name, name }));
   }
 }
 
@@ -513,13 +532,20 @@ export async function changeMessage(row: Mailbox, token: string, id: string, act
   }
 }
 
-export async function sendMessage(row: Mailbox, token: string, draft: { to: string[]; subject: string; body: string }) {
+export async function sendMessage(row: Mailbox, token: string, draft: DraftContent, modifyToken?: string) {
   if (row.providerId === "microsoft") {
+    if ((draft.files ?? []).reduce((total, file) => total + file.bytes.length, 0) > graphDirectFileLimit) {
+      if (!modifyToken) throw new MailError(403, "Reconnect Outlook with draft access to send larger attachments.");
+      const { id } = await saveDraft(row, modifyToken, draft);
+      await providerFetch(draftPath(row, id) + "/send", token, "POST");
+      return;
+    }
     await providerFetch("https://graph.microsoft.com/v1.0/me/sendMail", token, "POST", {
       message: {
         subject: draft.subject,
         body: { contentType: "Text", content: draft.body },
         toRecipients: draft.to.map((address) => ({ emailAddress: { address } })),
+        ...(draft.files?.length ? { attachments: draft.files.map(graphFile) } : {}),
       },
     });
     return;
@@ -527,21 +553,57 @@ export async function sendMessage(row: Mailbox, token: string, draft: { to: stri
   await providerFetch(gmailBase + "/send", token, "POST", { raw: draftMime(draft) });
 }
 
-type DraftContent = { to: string[]; subject: string; body: string };
+export type OutgoingFile = { name: string; bytes: Buffer };
+type DraftContent = { to: string[]; subject: string; body: string; files?: OutgoingFile[]; retained?: string[] };
+const graphDirectFileLimit = 2 * 1024 * 1024;
+
+function graphFile(file: OutgoingFile) {
+  return {
+    "@odata.type": "#microsoft.graph.fileAttachment",
+    name: file.name,
+    contentType: "application/octet-stream",
+    contentBytes: file.bytes.toString("base64"),
+  };
+}
+
+function encodeMimeBody(bytes: Buffer) {
+  return bytes.toString("base64").match(/.{1,76}/g)?.join("\r\n") ?? "";
+}
 const gmailDrafts = "https://gmail.googleapis.com/gmail/v1/users/me/drafts";
 
 function draftMime(draft: DraftContent) {
   const encodedSubject = Array.from(draft.subject.matchAll(/.{1,10}/gu), ([part]) =>
     "=?UTF-8?B?" + Buffer.from(part).toString("base64") + "?=").join("\r\n ");
-  const encodedBody = Buffer.from(draft.body).toString("base64").match(/.{1,76}/g)?.join("\r\n") ?? "";
+  const textPart = [
+    "Content-Type: text/plain; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    encodeMimeBody(Buffer.from(draft.body)),
+  ].join("\r\n");
+  const boundary = "mailbit-" + crypto.randomUUID();
+  const files = draft.files ?? [];
+  const parts = files.length ? [
+    'Content-Type: multipart/mixed; boundary="' + boundary + '"',
+    "",
+    "--" + boundary,
+    textPart,
+    ...files.flatMap((file) => [
+      "--" + boundary,
+      "Content-Type: application/octet-stream",
+      "Content-Disposition: attachment; filename*=UTF-8''" +
+        encodeURIComponent(file.name).replace(/[!'()*]/g, (char) => "%" + char.charCodeAt(0).toString(16)),
+      "Content-Transfer-Encoding: base64",
+      "",
+      encodeMimeBody(file.bytes),
+    ]),
+    "--" + boundary + "--",
+  ] : [textPart];
   const mime = [
     "To: " + draft.to.join(",\r\n "),
     "Subject: " + encodedSubject,
     "MIME-Version: 1.0",
-    "Content-Type: text/plain; charset=UTF-8",
-    "Content-Transfer-Encoding: base64",
+    ...parts,
     "",
-    encodedBody,
   ].join("\r\n");
   return Buffer.from(mime).toString("base64url");
 }
@@ -559,30 +621,63 @@ export async function loadDraft(row: Mailbox, token: string, id: string) {
       (header: { name: string; value: string }) => [header.name.toLowerCase(), header.value],
     ));
     const parsed = gmailMessage(message, true);
+    const parts = gmailAttachmentParts(message.payload, message.id);
+    const simpleBody = (part: any) => part?.mimeType === "text/plain" && !part.body?.attachmentId;
+    const simpleMixed = message.payload?.mimeType === "multipart/mixed" &&
+      simpleBody(message.payload.parts?.[0]) &&
+      message.payload.parts.slice(1).every((part: any, index: number) =>
+        !part.parts?.length && parts.some(({ info }) => info.kind === "file" && info.id === message.id + ":0." + (index + 1)));
+
     return {
       id, to: headers.get("to") ?? "", subject: headers.get("subject") ?? "", body: parsed.body ?? "",
-      editable: message.payload?.mimeType === "text/plain" && !parsed.hasAttachments &&
-        !message.payload?.body?.attachmentId && !headers.has("cc") && !headers.has("bcc") &&
+      attachments: parts.map(({ info }) => info),
+      messageId: message.id as string,
+      editable: (simpleBody(message.payload) || simpleMixed) &&
+        !headers.has("cc") && !headers.has("bcc") &&
         !headers.has("in-reply-to") && !headers.has("references") && !headers.has("reply-to"),
     };
   }
   const data = await providerFetch(path + "?$select=isDraft,toRecipients,ccRecipients,bccRecipients,replyTo,subject,body,hasAttachments", token);
   if (!data.isDraft) throw new MailError(404, "Draft not found.");
+  const attachments = data.hasAttachments ? await listAttachments(row, token, id) : [];
   return {
+    attachments, messageId: id,
     id, to: (data.toRecipients ?? []).map((item: { emailAddress: { address: string } }) => item.emailAddress.address).join(", "),
     subject: data.subject ?? "", body: data.body?.contentType?.toLowerCase() === "text" ? data.body.content : "",
-    editable: data.body?.contentType?.toLowerCase() === "text" && !data.hasAttachments &&
+    editable: data.body?.contentType?.toLowerCase() === "text" && attachments.every(({ kind }) => kind === "file") &&
       !data.ccRecipients?.length && !data.bccRecipients?.length && !data.replyTo?.length,
   };
 }
 
 export async function saveDraft(row: Mailbox, token: string, draft: DraftContent, id?: string, sendToken?: string) {
   const path = id === undefined ? (row.providerId === "google" ? gmailDrafts : graphBase) : draftPath(row, id);
-  if (id !== undefined && !(await loadDraft(row, token, id)).editable) {
+  const previous = id === undefined ? undefined : await loadDraft(row, token, id);
+  if (previous && !previous.editable) {
     throw new MailError(400, "Open this draft in your mail provider to preserve its original content.");
   }
+  const retained = draft.retained ?? previous?.attachments.map(({ id }) => id) ?? [];
+  if (new Set(retained).size !== retained.length ||
+    retained.some((id) => !previous?.attachments.some((attachment) => attachment.id === id && attachment.kind === "file"))) {
+    throw new MailError(400, "The draft attachments changed. Reopen the draft and try again.");
+  }
+  if ((draft.files ?? []).reduce((total, file) => total + file.bytes.length, 0) +
+    (previous?.attachments ?? []).filter(({ id }) => retained.includes(id)).reduce((total, file) => total + file.size, 0)
+    > 20 * 1024 * 1024) {
+    throw new MailError(413, "Attachments can total up to 20 MiB.");
+  }
   if (row.providerId === "google") {
-    const message = { raw: draftMime(draft) };
+    const files = [...(draft.files ?? [])];
+    if (previous && retained.length) {
+      const sourcePath = attachmentPath(row, previous.messageId);
+      const source = await providerFetch(sourcePath + "?format=full", token);
+      const parts = gmailAttachmentParts(source.payload, source.id);
+      for (const attachment of previous.attachments.filter(({ id }) => retained.includes(id))) {
+        const entry = parts.find(({ info }) => info.id === attachment.id);
+        if (!entry) throw new MailError(409, "The draft attachments changed. Reopen the draft and try again.");
+        files.push({ name: attachment.name, bytes: await gmailAttachmentBytes(sourcePath, token, entry) });
+      }
+    }
+    const message = { raw: draftMime({ ...draft, files }) };
     if (sendToken && id !== undefined) {
       await providerFetch(gmailDrafts + "/send", token, "POST", { id, message });
       return { id };
@@ -595,11 +690,182 @@ export async function saveDraft(row: Mailbox, token: string, draft: DraftContent
     body: { contentType: "Text", content: draft.body },
     toRecipients: draft.to.map((address) => ({ emailAddress: { address } })),
   });
+  const savedId = (id ?? saved.id) as string;
+  const savedPath = draftPath(row, savedId);
+  const added: string[] = [];
+  try {
+    for (const file of draft.files ?? []) added.push(await addGraphDraftAttachment(savedPath, token, file));
+    for (const attachment of previous?.attachments ?? []) {
+      if (!retained.includes(attachment.id)) {
+        await providerFetch(savedPath + "/attachments/" + encodeURIComponent(attachment.id), token, "DELETE");
+      }
+    }
+  } catch (error) {
+    if (id === undefined) await providerFetch(savedPath, token, "DELETE").catch(() => {});
+    else await Promise.allSettled(added.map((attachmentId) =>
+      providerFetch(savedPath + "/attachments/" + encodeURIComponent(attachmentId), token, "DELETE")));
+    throw error;
+  }
   if (sendToken && id !== undefined) await providerFetch(path + "/send", sendToken, "POST");
-  return { id: (id ?? saved.id) as string };
+  return { id: savedId };
+
+}
+
+async function addGraphDraftAttachment(path: string, token: string, file: OutgoingFile): Promise<string> {
+  if (file.bytes.length < 3 * 1024 * 1024) {
+    const result = await providerFetch(path + "/attachments", token, "POST", graphFile(file));
+    return result.id;
+  }
+  const session = await providerFetch(path + "/attachments/createUploadSession", token, "POST", {
+    AttachmentItem: { attachmentType: "file", name: file.name, size: file.bytes.length },
+  });
+  const uploadUrl = new URL(session.uploadUrl);
+  if (uploadUrl.protocol !== "https:" || uploadUrl.username || uploadUrl.password ||
+    !["outlook.office.com", "outlook.office365.com", "outlook.live.com"].includes(uploadUrl.hostname)) {
+    throw new MailError(502, "Outlook returned an invalid attachment upload destination.");
+  }
+  const chunkSize = 10 * 320 * 1024;
+  for (let start = 0; start < file.bytes.length; start += chunkSize) {
+    const end = Math.min(start + chunkSize, file.bytes.length);
+    const response = await fetch(uploadUrl, {
+      method: "PUT", redirect: "error", signal: AbortSignal.timeout(30_000),
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(end - start),
+        "Content-Range": "bytes " + start + "-" + (end - 1) + "/" + file.bytes.length,
+      },
+      body: Uint8Array.from(file.bytes.subarray(start, end)),
+    });
+    if (!response.ok) throw new MailError(502, "Outlook could not save the attachment.");
+    if (end === file.bytes.length) {
+      const location = response.headers.get("Location");
+      const attachmentId = location && (
+        /\/attachments\('([^']+)'\)\/?$/i.exec(location)?.[1] ??
+        /\/attachments\/([^/?#]+)\/?$/i.exec(location)?.[1]
+      );
+      if (attachmentId) return decodeURIComponent(attachmentId);
+      throw new MailError(502, "Outlook did not confirm the uploaded attachment.");
+    }
+  }
+  throw new MailError(502, "Outlook did not finish the upload.");
 }
 
 export async function deleteDraft(row: Mailbox, token: string, id: string) {
   if (row.providerId === "microsoft") await loadDraft(row, token, id);
   await providerFetch(draftPath(row, id), token, "DELETE");
+}
+
+type AttachmentInfo = {
+  id: string;
+  name: string;
+  size: number;
+  mediaType: string;
+  kind: "file" | "inline" | "provider";
+  contentId?: string;
+  providerUrl?: string;
+};
+
+function gmailPartAttachment(part: any) {
+  const headers = new Map<string, string>((part.headers ?? []).map(({ name, value }: any) => [name.toLowerCase(), value]));
+  const contentId = headers.get("content-id")?.replace(/^<|>$/g, "");
+  const disposition = headers.get("content-disposition") ?? "";
+  const attachment = /^\s*attachment\b/i.test(disposition);
+  if (!part.filename && !contentId && !attachment) return;
+  return { contentId, kind: !attachment && (contentId || /^\s*inline\b/i.test(disposition)) ? "inline" : "file" } as const;
+}
+
+function gmailAttachmentParts(payload: any, messageId: string) {
+  const entries: { info: AttachmentInfo; body: any }[] = [];
+  const visit = (part: any, id: string) => {
+    if (!part) return;
+    const attachment = gmailPartAttachment(part);
+    if (attachment && part.body) {
+      entries.push({
+        info: {
+          id: messageId + ":" + id, name: part.filename || "Attachment", size: part.body.size ?? 0,
+          mediaType: part.mimeType || "application/octet-stream",
+          ...attachment,
+        },
+        body: part.body,
+      });
+      return;
+    }
+    part.parts?.forEach((child: any, index: number) => visit(child, id + "." + index));
+  };
+  visit(payload, "0");
+  return entries;
+}
+
+function attachmentPath(row: Mailbox, id: string) {
+  if (!validId(id)) throw new MailError(400, "Invalid message ID.");
+  return (row.providerId === "google" ? gmailBase : graphBase) + "/" + encodeURIComponent(id);
+}
+
+export async function listAttachments(row: Mailbox, token: string, id: string): Promise<AttachmentInfo[]> {
+  const path = attachmentPath(row, id);
+  if (row.providerId === "google") {
+    const message = await providerFetch(path + "?format=full", token);
+    return gmailAttachmentParts(message.payload, message.id).map(({ info }) => info);
+  }
+  const query = "?$select=id,name,size,contentType,isInline,contentId";
+  const attachments: AttachmentInfo[] = [];
+  let page = path + "/attachments" + query;
+  let providerUrl: string | undefined;
+  const visited = new Set<string>();
+  while (page && !visited.has(page)) {
+    visited.add(page);
+    const result = await providerFetch(page, token);
+    for (const item of result.value ?? []) {
+      const isFile = item["@odata.type"] === "#microsoft.graph.fileAttachment";
+      if (!isFile && providerUrl === undefined) {
+        const message = await providerFetch(path + "?$select=webLink", token);
+        providerUrl = message.webLink ?? "";
+      }
+      attachments.push({
+        id: item.id, name: item.name || "Attachment", size: item.size ?? 0,
+        mediaType: item.contentType || "application/octet-stream",
+        kind: isFile ? (item.isInline ? "inline" : "file") : "provider",
+        contentId: item.contentId?.replace(/^<|>$/g, ""),
+        providerUrl: isFile ? undefined : providerUrl,
+      });
+    }
+    const next = result["@odata.nextLink"];
+    page = "";
+    if (typeof next === "string") {
+      const target = new URL(next);
+      const expected = new URL(path + "/attachments");
+      if (target.origin === expected.origin && !target.username && !target.password &&
+        decodeURIComponent(target.pathname) === decodeURIComponent(expected.pathname)) page = target.href;
+    }
+  }
+  return attachments;
+}
+
+export async function downloadAttachment(row: Mailbox, token: string, id: string, attachmentId: string) {
+  const path = attachmentPath(row, id);
+  if (!validId(attachmentId)) throw new MailError(400, "Invalid attachment ID.");
+  if (row.providerId === "google") {
+    const message = await providerFetch(path + "?format=full", token);
+    const entry = gmailAttachmentParts(message.payload, message.id).find(({ info }) => info.id === attachmentId);
+    if (!entry) throw new MailError(404, "Attachment not found.");
+    return new Response(Uint8Array.from(await gmailAttachmentBytes(path, token, entry)));
+  }
+  const endpoint = path + "/attachments/" + encodeURIComponent(attachmentId);
+  const metadata = await providerFetch(endpoint + "?$select=id", token);
+  if (metadata["@odata.type"] !== "#microsoft.graph.fileAttachment") throw new MailError(404, "Open this attachment in Outlook.");
+  const response = await fetch(endpoint + "/$value", {
+    headers: { Authorization: "Bearer " + token },
+    redirect: "error",
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok) throw new MailError(502, "Could not download the attachment from Outlook.");
+  return new Response(response.body);
+}
+
+async function gmailAttachmentBytes(path: string, token: string, entry: ReturnType<typeof gmailAttachmentParts>[number]) {
+  const data = entry.body.attachmentId
+    ? (await providerFetch(path + "/attachments/" + encodeURIComponent(entry.body.attachmentId), token)).data
+    : entry.body.data;
+  if (typeof data !== "string" && entry.info.size !== 0) throw new MailError(502, "Attachment data is unavailable.");
+  return Buffer.from(data ?? "", "base64url");
 }

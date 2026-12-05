@@ -49,3 +49,76 @@ test("Outlook only updates and sends messages that are drafts", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("editing a Gmail draft retains its file bytes and encodes Unicode names", async () => {
+  const originalFetch = globalThis.fetch;
+  const row = { providerId: "google" } as Mailbox;
+  const bytes = Buffer.from([0, 255, 17]);
+  const message = {
+    id: "provider-message",
+    payload: {
+      mimeType: "multipart/mixed",
+      parts: [
+        { mimeType: "text/plain", body: { data: Buffer.from("Old body").toString("base64url") } },
+        { mimeType: "application/octet-stream", filename: "résumé.pdf", body: { size: 3, attachmentId: "provider-file" } },
+      ],
+    },
+  };
+  let mime = "";
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    const path = new URL(input).pathname;
+    if (path.endsWith("/attachments/provider-file")) return Response.json({ data: bytes.toString("base64url") });
+    if (path.endsWith("/messages/provider-message")) return Response.json(message);
+    if (init?.method === "GET") return Response.json({ message });
+    mime = Buffer.from(JSON.parse(String(init?.body)).message.raw, "base64url").toString();
+    return Response.json({ id: "draft-id" });
+  }) as typeof fetch;
+  try {
+    expect(await loadDraft(row, "token", "draft-id")).toMatchObject({
+      editable: true, attachments: [{ id: "provider-message:0.1", name: "résumé.pdf", size: 3 }],
+    });
+    await expect(saveDraft(row, "token", {
+      to: [], subject: "", body: "New body", retained: ["older-message:0.1"],
+    }, "draft-id")).rejects.toThrow("draft attachments changed");
+    await saveDraft(row, "token", { to: [], subject: "", body: "New body" }, "draft-id");
+    expect(mime).toContain("multipart/mixed");
+    expect(mime).toContain("r%C3%A9sum%C3%A9.pdf");
+    expect(mime).toContain(bytes.toString("base64"));
+    await saveDraft(row, "token", { to: [], subject: "", body: "New body", retained: [] }, "draft-id");
+    expect(mime).not.toContain("multipart/mixed");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("Outlook finishes a large attachment upload before sending its draft", async () => {
+  const originalFetch = globalThis.fetch;
+  const row = { providerId: "microsoft" } as Mailbox;
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(input);
+    calls.push(`${init?.method} ${url.pathname}`);
+    if (url.hostname === "outlook.office.com") {
+      expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+      return new Response(null, {
+        status: 201, headers: { Location: "https://outlook.office.com/api/v2.0/Messages('draft')/Attachments('new-file')" },
+      });
+    }
+    if (url.pathname.endsWith("/createUploadSession")) {
+      return Response.json({ uploadUrl: "https://outlook.office.com/upload" });
+    }
+    if (init?.method === "GET") return Response.json({ isDraft: true, body: { contentType: "Text", content: "" } });
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  try {
+    await saveDraft(row, "read-write", {
+      to: ["a@example.com"], subject: "Files", body: "",
+      files: [{ name: "large.pdf", bytes: Buffer.alloc(3 * 1024 * 1024) }],
+    }, "draft", "send");
+    expect(calls.slice(-3)).toEqual([
+      "POST /v1.0/me/messages/draft/attachments/createUploadSession", "PUT /upload", "POST /v1.0/me/messages/draft/send",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

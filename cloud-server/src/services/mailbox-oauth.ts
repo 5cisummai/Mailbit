@@ -40,7 +40,7 @@ const scopes: Record<Provider, string[]> = {
     "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/contacts.readonly",
   ],
-  microsoft: ["offline_access", "Mail.ReadWrite", "Mail.Send", "Contacts.Read"],
+  microsoft: ["offline_access", "Mail.ReadWrite", "Mail.Send", "Contacts.Read", "MailboxSettings.Read"],
 };
 
 export function isMailboxGrant(row: Pick<Account, "providerId" | "mailboxEmail" | "scope">) {

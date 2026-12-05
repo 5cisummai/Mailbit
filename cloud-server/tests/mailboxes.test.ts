@@ -28,6 +28,9 @@ beforeAll(async () => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     if (url.hostname === "gmail.googleapis.com") {
       if (new Headers(init?.headers).get("authorization") !== "Bearer test-google-token") throw new Error("Wrong Gmail token");
+      if (url.pathname.endsWith("/messages/m1/attachments/attachment-1")) {
+        return Response.json({ data: Buffer.from([0, 255, 17]).toString("base64url") });
+      }
       if (url.pathname.endsWith("/profile")) return Response.json({ emailAddress: "gmail-owner@example.test" });
       if (url.pathname.endsWith("/labels")) {
         return Response.json({ labels: [{ id: "Label_1", name: "Projects", type: "user" }, { id: "INBOX", name: "INBOX", type: "system" }] });
@@ -74,6 +77,23 @@ function deferred<T>() {
   const promise = new Promise<T>((done) => { resolve = done; });
   return { promise, resolve };
 }
+
+test("attachment download is authenticated, private, and scoped to the message", async () => {
+  const path = `/v1/mailboxes/${googleId}/messages/m1/attachments`;
+  expect((await app.request(path)).status).toBe(401);
+  const manifest = await app.request(path, { headers: headers() });
+  expect(manifest.status).toBe(200);
+  expect(await manifest.json()).toEqual({
+    attachments: [{ id: "m1:0.1", name: "report.pdf", size: 0, mediaType: "application/pdf", kind: "file" }],
+  });
+  const response = await app.request(path + "/m1%3A0.1", { headers: headers() });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("content-disposition")).toBe("attachment");
+  expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([0, 255, 17]);
+  expect((await app.request(path + "/m2%3A0.1", { headers: headers() })).status).toBe(404);
+  expect((await app.request(path.replace(googleId, crypto.randomUUID()), { headers: headers() })).status).toBe(404);
+});
 
 test("debug reset drops results and queued payloads while preserving saved views", async () => {
   const path = `/v1/mailboxes/${googleId}/categorization`;
@@ -135,6 +155,14 @@ test("manual categories are authenticated, validated, mailbox-scoped and durable
     expect((await batch.json() as any).results[0].message.category).toBe("uncategorized");
     expect((await put('{"category":"newsletters","version":1}', true, `/v1/mailboxes/${googleId}/messages/all1/category`)).status).toBe(200);
     expect((await (await app.request(`/v1/mailboxes/${googleId}/messages?folder=all`, { headers: headers() })).json() as any).messages[0].category).toBe("newsletters");
+    const nativeLabel = (id: string, category: string) =>
+      app.request(`/v1/mailboxes/${id}/messages?folder=all&category=${category}`, { headers: headers() });
+    const newsletterPage = await nativeLabel(googleId, "newsletters");
+    expect(newsletterPage.status).toBe(200);
+    expect((await newsletterPage.json()).messages).toMatchObject([{ id: "all1", category: "newsletters" }]);
+    expect((await (await nativeLabel(googleId, "primary")).json()).messages).toEqual([]);
+    expect((await (await nativeLabel(microsoftId, "newsletters")).json()).messages).toEqual([]);
+    expect((await nativeLabel(googleId, "invalid")).status).toBe(400);
     await beginCategorization(googleId);
     await enqueue(googleId, [{ id: "m1", sender: "private", subject: "private", preview: "private" }]);
     expect(await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId))).toEqual([]);

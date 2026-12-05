@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { account } from "../../db/auth-schema";
 import { db } from "../../db/client";
 import { accountReference, diagnostic, diagnosticError, errorKind } from "../../lib/diagnostics";
-import { MailError, validId, ownedMailbox, hasCapability, providerToken, inboxActivity, loadMessage, loadConversation, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
+import { MailError, validId, ownedMailbox, hasCapability, providerToken, inboxActivity, listAttachments, downloadAttachment, loadMessage, loadConversation, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction, type OutgoingFile } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
 import { asMailbox } from "../../services/mailbox-oauth";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
@@ -163,7 +163,11 @@ mailboxes.get("/:mailboxId/messages", async (c) => {
   const cursor = c.req.query("cursor");
   if (cursor && (cursor.length > 4096 || /[\x00-\x1f]/.test(cursor))) throw new MailError(400, "Invalid cursor.");
   const folder = parseMailFolder(c.req.query("folder"));
-  const view = parseCategoryView(c.req.query("view"));
+  const category = c.req.query("category");
+  if (category !== undefined && !["primary", "updates", "promotions", "newsletters"].includes(category)) {
+    throw new MailError(400, "Invalid Mailbit label.");
+  }
+  const view = category ? 1 : parseCategoryView(c.req.query("view"));
   const fetchedAt = Date.now();
   const page = await listLabeledMessages(row, token, requested, cursor, folder, c.req.queries("label") ?? []);
   const context = { provider: row.providerId, account: accountReference(row.id), folder, view: view ?? null, messageCount: page.messages.length };
@@ -178,11 +182,13 @@ mailboxes.get("/:mailboxId/messages", async (c) => {
         })
       : Promise.resolve(),
   ]);
-  if (!snapshot) return c.json({ ...page, taxonomy: null });
-  return c.json({ ...page, taxonomy: snapshot.taxonomy, messages: page.messages.map((message: Summary) => {
-    const category = snapshot.results.get(message.id);
-    return category ? { ...message, category } : message;
-  }) });
+  if (!snapshot && category) throw new MailError(503, "Could not load this Mailbit label. Try again.");
+  const messages = page.messages.flatMap((message: Summary) => {
+    const assigned = snapshot?.results.get(message.id);
+    if (category && assigned !== category) return [];
+    return [assigned ? { ...message, category: assigned } : message];
+  });
+  return c.json({ ...page, taxonomy: snapshot?.taxonomy ?? null, messages });
 });
 mailboxes.get("/:mailboxId/messages/:messageId/conversation", async (c) => {
   const id = c.req.param("messageId");
@@ -299,11 +305,66 @@ mailboxes.patch("/:mailboxId/messages/:messageId", async (c) => {
   return c.body(null, 204);
 });
 
-mailboxes.post("/:mailboxId/messages/send", async (c) => {
+mailboxes.get("/:mailboxId/messages/:messageId/attachments", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
-  const content = parseDraftContent(await c.req.json().catch(() => null));
+  const token = await providerToken(row, c.req.raw.headers, "read");
+  return c.json({ attachments: await listAttachments(row, token, c.req.param("messageId")) });
+});
+
+mailboxes.get("/:mailboxId/messages/:messageId/attachments/:attachmentId", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const token = await providerToken(row, c.req.raw.headers, "read");
+  const file = await downloadAttachment(row, token, c.req.param("messageId"), c.req.param("attachmentId"));
+  return new Response(file.body, { headers: {
+    "Cache-Control": "no-store",
+    "Content-Type": "application/octet-stream",
+    "Content-Disposition": "attachment",
+    "X-Content-Type-Options": "nosniff",
+  } });
+});
+
+const maxAttachmentBytes = 20 * 1024 * 1024;
+const draftLimit = bodyLimit({
+  maxSize: maxAttachmentBytes + 650_000,
+  onError: (c) => c.json({ message: "Message with attachments is too large." }, 413),
+});
+
+async function readDraftContent(request: Request, allowEmpty = false) {
+  if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("multipart/form-data")) {
+    return parseDraftContent(await request.json().catch(() => null), allowEmpty);
+  }
+  const form = await request.formData().catch(() => null);
+  let content: unknown;
+  try { content = JSON.parse(String(form?.get("message"))); } catch {
+    throw new MailError(400, "Invalid message content.");
+  }
+  const fields = parseDraftContent(content, allowEmpty);
+  const entries = form?.getAll("file") ?? [];
+  const files: OutgoingFile[] = [];
+  let size = 0;
+  if (entries.length > 50) throw new MailError(400, "A message can contain up to 50 attachments.");
+  for (const file of entries) {
+    if (!(file instanceof File) || !file.name || file.name.length > 255 ||
+      /[\x00-\x1f\x7f/\\]/.test(file.name)) throw new MailError(400, "Invalid attachment filename.");
+    size += file.size;
+    if (size > maxAttachmentBytes) throw new MailError(413, "Attachments can total up to 20 MiB.");
+    files.push({ name: file.name, bytes: Buffer.from(await file.arrayBuffer()) });
+  }
+  const retained = form?.getAll("retain") ?? [];
+  if (retained.length > 50 || !retained.every((id) => typeof id === "string" && validId(id))) {
+    throw new MailError(400, "Invalid retained attachments.");
+  }
+  return { ...fields, files, retained: retained as string[] };
+}
+
+mailboxes.post("/:mailboxId/messages/send", draftLimit, async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const content = await readDraftContent(c.req.raw);
   const token = await providerToken(row, c.req.raw.headers, "send");
-  await sendMessage(row, token, content);
+  const modifyToken = row.providerId === "microsoft" && "files" in content &&
+    (content.files ?? []).reduce((total, file) => total + file.bytes.length, 0) > 2 * 1024 * 1024 &&
+    hasCapability(row, "modify") ? await providerToken(row, c.req.raw.headers, "modify") : undefined;
+  await sendMessage(row, token, content, modifyToken);
   return c.body(null, 202);
 });
 
@@ -319,24 +380,25 @@ function parseDraftContent(input: unknown, allowEmpty = false) {
   return { to: to as string[], subject, body };
 }
 
-const draftLimit = bodyLimit({ maxSize: 650_000, onError: (c) => c.json({ message: "Draft is too large." }, 413) });
 mailboxes.get("/:mailboxId/drafts/:id", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   return c.json(await loadDraft(row, await providerToken(row, c.req.raw.headers), c.req.param("id")));
 });
 mailboxes.post("/:mailboxId/drafts", draftLimit, async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
-  const content = parseDraftContent(await c.req.json().catch(() => null), true);
-  return c.json(await saveDraft(row, await providerToken(row, c.req.raw.headers, "modify"), content), 201);
+  const content = await readDraftContent(c.req.raw, true);
+  const token = await providerToken(row, c.req.raw.headers, "modify");
+  const saved = await saveDraft(row, token, content);
+  return c.json(saved, 201);
 });
 mailboxes.put("/:mailboxId/drafts/:id", draftLimit, async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
-  const content = parseDraftContent(await c.req.json().catch(() => null), true);
+  const content = await readDraftContent(c.req.raw, true);
   return c.json(await saveDraft(row, await providerToken(row, c.req.raw.headers, "modify"), content, c.req.param("id")));
 });
 mailboxes.post("/:mailboxId/drafts/:id/send", draftLimit, async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
-  const content = parseDraftContent(await c.req.json().catch(() => null));
+  const content = await readDraftContent(c.req.raw);
   const token = await providerToken(row, c.req.raw.headers, "modify");
   const sendToken = await providerToken(row, c.req.raw.headers, "send");
   await saveDraft(row, token, content, c.req.param("id"), sendToken);
