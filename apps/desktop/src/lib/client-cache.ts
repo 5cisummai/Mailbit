@@ -18,7 +18,7 @@ export class ClientCache {
     return { value: entry.value as T, savedAt: entry.savedAt };
   }
 
-  async read<T>(key: string, maxAge: number, load: () => Promise<T>): Promise<T> {
+  async read<T>(key: string, maxAge: number, load: () => Promise<T>, shouldStore?: (value: T) => boolean): Promise<T> {
     const cached = this.peek<T>(key, maxAge);
     if (cached) return cached.value;
     const existing = this.pending.get(key);
@@ -26,8 +26,8 @@ export class ClientCache {
 
     const flight: Promise<T> = Promise.resolve().then(load).then((value) => {
       // A write may have superseded this response while it was in flight.
-      if (value != null && this.pending.get(key) !== flight) return this.read(key, maxAge, load);
-      if (value != null) {
+      if (value != null && this.pending.get(key) !== flight) return this.read(key, maxAge, load, shouldStore);
+      if (value != null && (!shouldStore || shouldStore(value))) {
         const size = 2 * (key.length + JSON.stringify(value).length);
         if (size <= maxSize) {
           this.remove(key);

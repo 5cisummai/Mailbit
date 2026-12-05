@@ -794,48 +794,59 @@
     const canLoadPhoto = provider === "microsoft" || provider === "google";
     if (!mailboxId || !canLoadPhoto || uiSettings.mailListAvatars === "never") return;
 
-    const knownPhotos = untrack(() => ({ ...senderPhotos }));
-    const pending = visibleEntries
-      .slice(0, 40)
-      .map(({ message }) => message)
-      .filter(({ id }) => !(id in knownPhotos));
-    if (activeMessage && !(activeMessage.id in knownPhotos) && !pending.some(({ id }) => id === activeMessage.id)) {
-      pending.unshift(activeMessage);
-    }
-    if (!pending.length) return;
-
+    const messagesById = new Map(visibleEntries.map(({ message }) => [message.id, message]));
+    const readerMessage = activeMessage;
     const controller = new AbortController();
     let active = true;
-    const concurrency = 4;
-    let cursor = 0;
-    const missing = pending.filter(({ id, senderEmail }) => {
-      const cached = peekSenderPhoto(mailboxId, id, senderEmail);
-      if (!cached) return true;
-      untrack(() => { senderPhotos[id] = cached.value.photo; });
-      return false;
-    });
+    let running = 0;
+    const queued = new Map<string, Message>();
+    const requested = new Set<string>();
 
-    async function loadOne({ id, senderEmail }: Message) {
+    async function loadOne(message: Message) {
+      const { id, senderEmail } = message;
+      if (id in senderPhotos) return;
       try {
-        const { photo } = await requestSenderPhoto(mailboxId, id, senderEmail, controller.signal);
+        const cached = peekSenderPhoto(mailboxId, id, senderEmail);
+        const { photo } = cached?.value ?? await requestSenderPhoto(mailboxId, id, senderEmail, controller.signal);
         if (active && mounted && selectedMailbox === mailboxId) senderPhotos[id] = photo;
       } catch {
         // Keep the initials fallback and let later visits retry.
       }
     }
 
-    async function run() {
-      const workers = Array.from({ length: Math.min(concurrency, missing.length) }, async () => {
-        while (active && cursor < missing.length) {
-          await loadOne(missing[cursor++]);
-        }
-      });
-      await Promise.all(workers);
+    function run() {
+      while (active && running < 4) {
+        const message = queued.values().next().value;
+        if (!message) return;
+        queued.delete(message.id);
+        requested.add(message.id);
+        running++;
+        void loadOne(message).finally(() => {
+          running--;
+          run();
+        });
+      }
     }
 
-    void run();
+    const list = document.querySelector<HTMLElement>("[data-mail-list]");
+    const observer = list && new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        const id = (target as HTMLElement).dataset.messageId;
+        if (!id || requested.has(id) || id === readerMessage?.id) continue;
+        const message = messagesById.get(id);
+        if (isIntersecting && message) queued.set(id, message);
+        else queued.delete(id);
+      }
+      run();
+    }, { root: list, rootMargin: "200px 0px" });
+    if (list && observer) {
+      for (const row of list.querySelectorAll("[data-message-id]")) observer.observe(row);
+    }
+    if (readerMessage) queued.set(readerMessage.id, readerMessage);
+    untrack(run);
     return () => {
       active = false;
+      observer?.disconnect();
       controller.abort();
     };
   });

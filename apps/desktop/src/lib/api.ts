@@ -126,14 +126,14 @@ export function peekSenderPhoto(mailboxId: string, messageId: string, senderEmai
 
 export function requestSenderPhoto(mailboxId: string, messageId: string, senderEmail: string | null | undefined, signal: AbortSignal) {
   const { path, key } = senderPhotoKeys(mailboxId, messageId, senderEmail);
-  return cachedRequest<{ photo: string | null }>(path, { signal }, key);
+  return cachedRequest<{ photo: string | null }>(path, { signal }, key, ({ photo }) => Boolean(photo));
 }
 
 export function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return cachedRequest<T>(path, options, path);
 }
 
-async function cachedRequest<T>(path: string, options: RequestInit, key: string): Promise<T> {
+async function cachedRequest<T>(path: string, options: RequestInit, key: string, shouldStore?: (value: T) => boolean): Promise<T> {
   const token = sessionCache();
   const method = options.method?.toUpperCase() ?? "GET";
   const headers = new Headers(options.headers);
@@ -146,7 +146,7 @@ async function cachedRequest<T>(path: string, options: RequestInit, key: string)
   const result = cache.read(key, options.cache === "reload" ? 0 : maxAge, async () => {
     if (getSessionToken() !== token) throw new Error("Your session changed. Try again.");
     return sendRequest<T>(path, { ...options, signal: AbortSignal.timeout(30_000) }, token);
-  });
+  }, shouldStore);
   if (!signal) return result;
   // One consumer leaving the page must not cancel a request shared with another.
   return new Promise<T>((resolve, reject) => {

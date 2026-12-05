@@ -40,13 +40,16 @@ describe("Google sender photos", () => {
   });
 
   test("skips People lookup without contacts permission", async () => {
-    let called = false;
-    globalThis.fetch = (async () => {
-      called = true;
-      return new Response("nope", { status: 500 });
+    const hosts: string[] = [];
+    globalThis.fetch = (async (input) => {
+      hosts.push(new URL(String(input)).hostname);
+      return Response.json({ payload: { headers: [{ name: "From", value: "Brand <hello@example.com>" }] } });
     }) as typeof fetch;
-    expect(await googleSenderPhoto("token", "message", false)).toBeNull();
-    expect(called).toBe(false);
+    expect(await googleSenderPhoto("token", "message", false, async (address) => {
+      expect(address).toBe("hello@example.com");
+      return "data:image/png;base64,AQID";
+    })).toBe("data:image/png;base64,AQID");
+    expect(hosts).toEqual(["gmail.googleapis.com"]);
   });
 
   test("uses initials when no contact photo matches", async () => {
@@ -71,6 +74,15 @@ describe("Google sender photos", () => {
 });
 
 describe("Microsoft sender photos", () => {
+  test("uses a brand logo when Graph has no photo", async () => {
+    globalThis.fetch = (async (input) => new URL(String(input)).pathname.includes("/messages/")
+      ? Response.json({ from: { emailAddress: { address: "hello@example.com" } } })
+      : new Response(null, { status: 404 })) as typeof fetch;
+    expect(await microsoftSenderPhoto("token", "message", async (address) => {
+      expect(address).toBe("hello@example.com");
+      return "data:image/png;base64,AQID";
+    })).toBe("data:image/png;base64,AQID");
+  });
   test("finds a saved contact by sender address and returns its photo", async () => {
     const calls: URL[] = [];
     globalThis.fetch = (async (input, init) => {

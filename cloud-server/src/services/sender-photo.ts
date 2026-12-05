@@ -1,3 +1,4 @@
+import { senderBrandLogo } from "./bimi-logo";
 import { parseMailboxAddress } from "./mail-address";
 
 const graph = "https://graph.microsoft.com/v1.0";
@@ -108,7 +109,7 @@ function matchingContactPhoto(result: PeopleResult, address: string): string | n
   return null;
 }
 
-export async function microsoftSenderPhoto(token: string, messageId: string): Promise<string | null> {
+export async function microsoftSenderPhoto(token: string, messageId: string, brandLogo = senderBrandLogo): Promise<string | null> {
   try {
     const message = await authorizedFetch(`${graph}/me/messages/${encodeURIComponent(messageId)}?$select=from`, token);
     if (!message.ok) return null;
@@ -135,7 +136,13 @@ export async function microsoftSenderPhoto(token: string, messageId: string): Pr
     } catch {
       // A contacts failure should not prevent a directory lookup.
     }
-    return await readGraphPhoto(`/users/${encodeURIComponent(address)}/photos/48x48/$value`, token);
+    try {
+      const photo = await readGraphPhoto(`/users/${encodeURIComponent(address)}/photos/48x48/$value`, token);
+      if (photo) return photo;
+    } catch {
+      // Directory access is optional.
+    }
+    return await brandLogo(address);
   } catch {
     // Missing photos, unsupported accounts, and transient Graph failures all
     // leave the reader's initials fallback usable.
@@ -143,8 +150,7 @@ export async function microsoftSenderPhoto(token: string, messageId: string): Pr
   }
 }
 
-export async function googleSenderPhoto(token: string, messageId: string, canReadContacts: boolean): Promise<string | null> {
-  if (!canReadContacts) return null;
+export async function googleSenderPhoto(token: string, messageId: string, canReadContacts: boolean, brandLogo = senderBrandLogo): Promise<string | null> {
   try {
     const params = new URLSearchParams({ format: "metadata", metadataHeaders: "From" });
     const message = await authorizedFetch(`${gmailMessage}/${encodeURIComponent(messageId)}?${params}`, token);
@@ -155,17 +161,22 @@ export async function googleSenderPhoto(token: string, messageId: string, canRea
     const address = parseMailboxAddress(from).email;
     if (!address || !isEmail(address)) return null;
 
-    // People search is prefix-based; the full address is the most precise query.
-    const search = new URLSearchParams({
-      query: address,
-      readMask: "emailAddresses,photos",
-      pageSize: "10",
-    });
-    const contacts = await authorizedFetch(`${people}/people:searchContacts?${search}`, token);
-    if (!contacts.ok) return null;
-    const url = matchingContactPhoto(await contacts.json() as PeopleResult, address);
-    return url ? await readPhotoUrl(url) : null;
+    const photo = canReadContacts ? await googleContactPhoto(token, address).catch(() => null) : null;
+    return photo ?? await brandLogo(address);
   } catch {
     return null;
   }
+}
+
+async function googleContactPhoto(token: string, address: string): Promise<string | null> {
+  // People search is prefix-based; the full address is the most precise query.
+  const search = new URLSearchParams({
+    query: address,
+    readMask: "emailAddresses,photos",
+    pageSize: "10",
+  });
+  const contacts = await authorizedFetch(`${people}/people:searchContacts?${search}`, token);
+  if (!contacts.ok) return null;
+  const url = matchingContactPhoto(await contacts.json() as PeopleResult, address);
+  return url ? await readPhotoUrl(url) : null;
 }
