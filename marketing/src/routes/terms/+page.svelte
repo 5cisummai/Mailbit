@@ -1,6 +1,8 @@
-<svelte:head><title>Terms · Mailbit</title></svelte:head>
+<script lang="ts">
+	import LegalDocument from '#lib/components/landing/LegalDocument.svelte';
+	import type { PageProps } from './$types';
 
-<main class="mx-auto min-h-screen max-w-3xl px-6 py-20">
-	<a href="/" class="text-sm text-muted-foreground hover:text-foreground">← Mailbit</a>
-	<h1 class="mt-10 text-3xl tracking-tight">Terms</h1>
-</main>
+	let { data }: PageProps = $props();
+</script>
+
+<LegalDocument title={data.title} html={data.html} pageTitle="Terms" />

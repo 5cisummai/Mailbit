@@ -1,8 +1,6 @@
 # Mailbit Privacy Policy
 
-**Draft for review.** Before publication, add a working contact method and confirm that this policy matches the deployed service and its providers.
-
-**Proposed effective date:** December 5, 2026
+**Effective date:** December 5, 2026
 
 Mailbit ("we," "us," or "our") provides an email application and related website and services (the "Service"). This policy explains how we handle information when you use the Service.
 
@@ -64,4 +62,4 @@ The Service is not intended for children under 13. If you believe a child has pr
 
 We may update this policy as the Service or legal requirements change. We will post the updated policy and provide notice when required by law.
 
-**Privacy contact:** [Contact email or other method to be added]
+**Privacy contact:** [privacy@getmailbit.app](mailto:privacy@getmailbit.app)

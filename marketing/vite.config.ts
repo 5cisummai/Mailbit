@@ -4,8 +4,13 @@ import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+	server: {
+		// Allow importing shared legal markdown from the monorepo root.
+		fs: {
+			allow: ['..']
+		}
+	},
 	plugins: [
-
 		tailwindcss(),
 		sveltekit({
 			compilerOptions: {

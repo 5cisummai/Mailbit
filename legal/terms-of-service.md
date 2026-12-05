@@ -1,8 +1,6 @@
 # Mailbit Terms of Service
 
-**Draft for review.** Before publication, add a working contact method and review any applicable jurisdiction-specific terms.
-
-**Proposed effective date:** December 5, 2026
+**Effective date:** December 5, 2026
 
 These Terms govern your use of Mailbit's application, website, and related services (the "Service"), provided by Mailbit ("Mailbit," "we," "us," or "our"). By using the Service, you agree to these Terms. If you use the Service for an organization, you represent that you have authority to agree on its behalf.
 
@@ -56,4 +54,4 @@ We may update these Terms. We will post updated Terms and provide notice when re
 
 ## Contact
 
-**Contact:** [Contact email or other method to be added]
+**Contact:** [support@getmailbit.app](mailto:support@getmailbit.app)
