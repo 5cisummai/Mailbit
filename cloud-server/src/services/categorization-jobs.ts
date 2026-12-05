@@ -1,3 +1,4 @@
+import { captureCloudEvent } from "../lib/analytics";
 import { readPayload, removePayloads, savePayload } from "./categorization-payloads";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { account } from "../db/auth-schema";
@@ -108,7 +109,7 @@ export async function runBackfillOnce(
     if (!provider) throw new MailError(404, "Mailbox not found.");
     const fetchedAt = Date.now();
     const page = await list(provider, await tokenFor(provider), Math.min(provider.providerId === "google" ? 4 : 50, 200 - job.discovered), job.cursor ?? undefined);
-    await db.transaction(async (tx) => {
+    const finished = await db.transaction(async (tx) => {
       const [current] = await tx.select().from(mailbox).where(eq(mailbox.mailboxId, job.mailboxId)).for("update");
       if (!current?.generation || current.generation !== generation) return;
       const found = page.messages.slice(0, 200 - job.discovered);
@@ -117,7 +118,12 @@ export async function runBackfillOnce(
       const done = discovered >= 200 || !cursor || cursor === job.cursor;
       const [saved] = await tx.update(backfill).set({ cursor, discovered, done, lease: null, error: null, availableAt: sql`now()` }).where(owned).returning();
       if (saved) await queueSummaries(tx, job.mailboxId, [job], found, false, fetchedAt);
+      return Boolean(saved && done && job.version === 1);
     });
+    if (finished && generation) {
+      captureCloudEvent(row.userId, { name: "categorization_setup_finished", properties: { outcome: "success" } },
+        generation, new Date(fetchedAt));
+    }
   } catch (error) {
     await db.update(backfill).set({
       lease: null, error: error instanceof MailError && [401, 403].includes(error.status) ? "reconnect" : "retrying",

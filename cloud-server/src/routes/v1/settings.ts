@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { userSettings } from "../../db/app-schema";
@@ -68,6 +68,31 @@ settings.patch("/", bodyLimit({ maxSize: 4096 }), async (c) => {
     .onConflictDoUpdate({ target: userSettings.userId, set: patch })
     .returning();
   return c.json({ settings: publicSettings(row) });
+});
+
+settings.get("/analytics", async (c) => {
+  const [row] = await db.select({ enabled: userSettings.cloudAnalytics }).from(userSettings)
+    .where(eq(userSettings.userId, c.get("session")!.user.id));
+  return c.json({ enabled: row?.enabled === true });
+});
+
+settings.put("/analytics", bodyLimit({ maxSize: 128 }), async (c) => {
+  if (c.req.header("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
+    return c.json({ error: "Expected application/json" }, 415);
+  }
+  const body = await c.req.json().catch(() => null);
+  if (!body || Object.keys(body).length !== 1 || typeof body.enabled !== "boolean") {
+    return c.json({ error: "Invalid analytics preference" }, 400);
+  }
+  const enabled: boolean = body.enabled;
+  const userId = c.get("session")!.user.id;
+  const id = enabled ? crypto.randomUUID() : null;
+  await db.insert(userSettings).values({ userId, cloudAnalytics: enabled, cloudAnalyticsId: id })
+    .onConflictDoUpdate({ target: userSettings.userId, set: {
+      cloudAnalytics: enabled,
+      ...(id ? { cloudAnalyticsId: sql`coalesce(${userSettings.cloudAnalyticsId}, ${id})` } : {}),
+    } });
+  return c.json({ enabled });
 });
 
 export default settings;

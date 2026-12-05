@@ -18,6 +18,7 @@
     "hono": "^4.13.23",
     "jose": "^6.2.19",
     "postgres": "^4.2.0",
+    "posthog-node": "^6.6.0",
     "stripe": "^23.2.0"
   },
   "devDependencies": {

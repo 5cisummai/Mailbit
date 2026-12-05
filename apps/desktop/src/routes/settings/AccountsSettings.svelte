@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { invoke, isTauri } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
-  import { isTauri } from "@tauri-apps/api/core";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { ChevronRight } from "@lucide/svelte";
   import gmailIcon from "./gmail.svg";
@@ -72,6 +72,7 @@
         authorizationMessage = "Mailbox connection canceled.";
         return;
       }
+      if (isTauri()) void invoke("record_mailbox_connection", { success: true }).catch(() => {});
       invalidateMailboxAccounts();
       if (lifetime.signal.aborted) return;
       authorizationMessage = "Mailbox connected.";
@@ -79,6 +80,7 @@
     } catch (cause) {
       if (!lifetime.signal.aborted) {
         authorizationError = !controller.signal.aborted;
+        if (authorizationError && isTauri()) void invoke("record_mailbox_connection", { success: false }).catch(() => {});
         authorizationMessage = controller.signal.aborted ? "Mailbox connection canceled." :
           cause instanceof Error && cause.message ? cause.message : "Authorization failed. Try again.";
       }

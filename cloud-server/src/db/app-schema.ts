@@ -29,6 +29,8 @@ export const aiCharge = pgTable("ai_charge", {
 
 export const userSettings = pgTable("user_settings", {
   userId: text("user_id").references(() => user.id, { onDelete: "cascade" }).primaryKey(),
+  cloudAnalytics: boolean("cloud_analytics"),
+  cloudAnalyticsId: text("cloud_analytics_id"),
   appearance: text(),
   primaryColor: text("primary_color"),
   mailListDensity: text("mail_list_density"),

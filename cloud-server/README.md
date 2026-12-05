@@ -349,3 +349,16 @@ Mailbit sign-in method.
 - `POST /v1/mailboxes/:mailboxId/messages/send` accepts `to` (an array of email
   addresses), `subject`, and `body` (plain text). A 202 response means the
   provider accepted the request.
+
+### Product analytics
+
+Apply the schema update before enabling cloud analytics. Existing accounts begin
+with analytics off. Set `MAILBIT_POSTHOG_PROJECT_TOKEN` to the US PostHog project
+capture token in the API and categorization worker environments to enable
+delivery for opted-in accounts. The desktop build reads the same variable at
+compile time. Leave it unset in local and CI builds unless a dedicated PostHog
+test project is configured.
+
+Before configuring production builds, verify the outgoing payload and PostHog
+deletion using synthetic consented accounts in a separate test project. Keep
+administrative credentials outside app builds and capture runtimes.

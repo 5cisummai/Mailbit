@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import { invoke, isTauri } from "@tauri-apps/api/core";
   import { onMount, tick } from "svelte";
   import { Send, X } from "@lucide/svelte";
   import { getSessionToken, request } from "$lib/api";
@@ -140,6 +141,7 @@
       const changed = JSON.stringify(fields) !== JSON.stringify(original);
       if (!changed && !session.dirty) return;
       if (!session.id && !Object.values(fields).some((value) => value.trim())) {
+        if (isTauri()) void invoke("record_mail_feature", { feature: "send" }).catch(() => {});
         sessions.delete(key);
         return;
       }

@@ -1,3 +1,5 @@
+mod telemetry;
+
 #[tauri::command]
 async fn system_fonts() -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -57,7 +59,8 @@ fn credentials(_: &str, _: &str, _: Option<String>) -> Result<Option<String>, St
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![system_fonts, session_credentials])
+        .manage(telemetry::Telemetry::default())
+        .invoke_handler(tauri::generate_handler![system_fonts, session_credentials, telemetry::analytics_preference, telemetry::set_analytics_preference, telemetry::record_desktop_active, telemetry::record_mail_feature, telemetry::record_mailbox_connection, telemetry::record_first_inbox_load])
         .run(tauri::generate_context!())
         .expect("failed to start Mailbit");
 }

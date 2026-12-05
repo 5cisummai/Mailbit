@@ -1,3 +1,4 @@
+import { captureCloudEvent } from "../../lib/analytics";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -122,7 +123,7 @@ stripeWebhook.post("/", bodyLimit({ maxSize: 256 * 1024 }), async (c) => {
   const customerId = typeof customer === "string" ? customer : customer?.id;
   if (!customerId) return c.body(null, 204);
   try {
-    await db.transaction(async (tx) => {
+    const activation = await db.transaction(async (tx) => {
       const [account] = await tx.select().from(billingAccount).where(eq(billingAccount.customerId, customerId)).for("update");
       if (!account) return;
       // Read current Stripe state so retries and out-of-order events are safe.
@@ -145,7 +146,11 @@ stripeWebhook.post("/", bodyLimit({ maxSize: 256 * 1024 }), async (c) => {
         }
       }
       await tx.update(billingAccount).set({ plan, paidUntil }).where(eq(billingAccount.userId, account.userId));
+      if (account.plan === "free" && plan !== "free") return { userId: account.userId, plan };
     });
+    if (activation) {
+      captureCloudEvent(activation.userId, { name: "paid_plan_activated", properties: { plan: activation.plan } }, event.id, new Date(event.created * 1000));
+    }
   } catch {
     console.error("Stripe subscription sync failed");
     return c.body(null, 503);

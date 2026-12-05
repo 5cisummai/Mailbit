@@ -94,6 +94,29 @@ test("partial updates preserve other keys and accept all supported preferences",
   });
 });
 
+test("cloud analytics is off by default, requires authentication, and keeps its ID private", async () => {
+  function analytics(token?: string, patch?: object) {
+    return app.request("/v1/settings/analytics", {
+      method: patch ? "PUT" : "GET",
+      headers: {
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(patch ? { "content-type": "application/json" } : {}),
+      },
+      body: patch ? JSON.stringify(patch) : undefined,
+    });
+  }
+  const first = users[0]!;
+  expect((await analytics()).status).toBe(401);
+  expect(await (await analytics(first.token)).json()).toEqual({ enabled: false });
+  expect((await analytics(first.token, { enabled: true, email: "private@example.test" })).status).toBe(400);
+  expect(await (await analytics(first.token, { enabled: true })).json()).toEqual({ enabled: true });
+  const [row] = await db.select().from(userSettings).where(eq(userSettings.userId, first.id));
+  expect(row?.cloudAnalyticsId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(await (await analytics(users[1]!.token)).json()).toEqual({ enabled: false });
+  expect(await (await analytics(first.token, { enabled: false })).json()).toEqual({ enabled: false });
+  expect(await (await analytics(first.token)).json()).toEqual({ enabled: false });
+});
+
 test("deleting a user cascades to settings", async () => {
   const { id } = users[1]!;
   await db.delete(user).where(eq(user.id, id));

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invoke, isTauri } from "@tauri-apps/api/core";
   import * as Collapsible from "$lib/components/ui/collapsible";
   import { browser } from "$app/environment";
   import { goto } from "$app/navigation";
@@ -353,6 +354,13 @@
     loadingMore = Boolean(cursor);
     if (cursor) paginationError = "";
     const activeFolder = folder;
+    const started = performance.now();
+    function reportInboxLoad(success: boolean) {
+      if (isTauri() && !cursor && activeFolder === "inbox") {
+        const elapsedMs = Math.min(0xffffffff, Math.round(performance.now() - started));
+        void invoke("record_first_inbox_load", { success, elapsedMs }).catch(() => {});
+      }
+    }
     if (manual) refreshStatus = `Refreshing ${mailFolders[activeFolder].label.toLowerCase()}…`;
     if (!cursor && !hasMessagePage) {
       mailboxStatus = "Loading messages…";
@@ -470,10 +478,12 @@
       const result = await request<MessagePage>(path, manual ? { cache: "reload" } : undefined);
       if (!mounted || selectedMailbox !== mailboxId || folder !== activeFolder || view !== categoryView || revision !== messageQueryRevision) return;
       applyPage(result, taxonomyRevision);
+      reportInboxLoad(true);
       if (manual) refreshStatus = `${mailFolders[activeFolder].label} refreshed.`;
       else if (!cursor) refreshStatus = "";
     } catch (error) {
       if (!mounted || selectedMailbox !== mailboxId || folder !== activeFolder || view !== categoryView || revision !== messageQueryRevision) return;
+      reportInboxLoad(false);
       const message = error instanceof Error ? error.message : "Could not load messages.";
       if (cursor) paginationError = `Could not load more messages. ${message}`;
       else if (!hasMessagePage) { mailboxStatus = message; mailboxState = "error"; }
@@ -490,6 +500,7 @@
 
   onMount(() => {
     mounted = true;
+    if (isTauri()) void invoke("record_desktop_active").catch(() => {});
     const sessionToken = getSessionToken();
     function sessionChanged() {
       if (getSessionToken() === sessionToken) return;
@@ -890,6 +901,7 @@
         delete categoryErrors[key];
         try {
           const savedCategory = await categoryCorrections.save(mailboxId, messageId, category, version);
+          if (isTauri()) void invoke("record_mail_feature", { feature: "category_correction" }).catch(() => {});
           if (mounted && selectedMailbox === mailboxId && categorySnapshot.taxonomy?.version === version) updateMessage(messageId, { category: savedCategory });
         } catch (error) {
           if (mounted && selectedMailbox === mailboxId && categoryView === version && error instanceof ApiError && error.status === 409) {
@@ -1902,7 +1914,10 @@
         <Command.Item
           value={`message-${index}`}
           keywords={[correspondent.label, message.sender, message.subject, message.preview, ...(message.to ?? []), ...(message.label ? [message.label] : []), ...(message.attachments ?? [])]}
-          onSelect={() => revealMessage(index)}
+          onSelect={() => {
+            if (isTauri()) void invoke("record_mail_feature", { feature: "search" }).catch(() => {});
+            void revealMessage(index);
+          }}
         >
           <Mail />
           <div class="min-w-0">
