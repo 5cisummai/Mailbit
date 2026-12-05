@@ -7,8 +7,9 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 
 container="mailbit-test-${RANDOM}-${RANDOM}"
+redis_container="$container-redis"
 cleanup() {
-  docker rm --force "$container" >/dev/null 2>&1 || true
+  docker rm --force "$container" "$redis_container" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT INT TERM
 
@@ -19,6 +20,12 @@ docker run --detach --rm \
   --env POSTGRES_PASSWORD=postgres \
   --publish 127.0.0.1::5432 \
   postgres:16-alpine >/dev/null
+
+docker run --detach --rm --name "$redis_container" \
+  --tmpfs /data --publish 127.0.0.1::6379 redis:7-alpine \
+  redis-server --save "" --appendonly no >/dev/null
+redis_port="$(docker port "$redis_container" 6379/tcp | sed 's/.*://')"
+export CATEGORIZATION_REDIS_URL="redis://127.0.0.1:${redis_port}"
 
 port="$(docker port "$container" 5432/tcp | sed 's/.*://')"
 export DATABASE_URL="postgres://postgres:postgres@127.0.0.1:${port}/mailbit_test"
@@ -48,5 +55,5 @@ if [[ "$ready" != 1 ]]; then
   exit 1
 fi
 
-bun --no-env-file run db:migrate
+bun --no-env-file run db:push
 bun --no-env-file test "$@"

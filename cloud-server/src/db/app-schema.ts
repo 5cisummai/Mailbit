@@ -1,6 +1,6 @@
 import { boolean, integer, jsonb, pgTable, primaryKey, foreignKey, text, timestamp } from "drizzle-orm/pg-core";
 import { account, user } from "./auth-schema";
-import type { boundedSummary, Category, CategoryDefinition } from "../services/categorization";
+import type { Category, CategoryDefinition } from "../services/categorization";
 
 export const billingAccount = pgTable("billing_account", {
   userId: text("user_id").references(() => user.id, { onDelete: "cascade" }).primaryKey(),
@@ -97,7 +97,7 @@ export const categorizationItem = pgTable("categorization_item", {
   mailboxId: text("mailbox_id").notNull().references(() => categorizationMailbox.mailboxId, { onDelete: "cascade" }),
   messageId: text("message_id").notNull(),
   version: integer().notNull(),
-  summary: jsonb().$type<ReturnType<typeof boundedSummary>>(),
+  payloadId: text("payload_id"),
   category: text().$type<Category>(),
   incoming: boolean().notNull().default(false),
   attempts: integer().default(0).notNull(),

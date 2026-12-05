@@ -4,15 +4,16 @@ import { db } from "../db/client";
 import { auth } from "../lib/auth";
 import { accountReference, diagnostic, errorKind, scopeSummary } from "../lib/diagnostics";
 import { gmailHasAttachments } from "./mail-attachments";
-import { parseMailboxAddress } from "./mail-address";
+import { parseMailboxAddress, parseMailboxAddressList } from "./mail-address";
+import { asMailbox, MailboxReconnectError, separateMailboxToken, type Mailbox } from "./mailbox-oauth";
 
-export type Provider = "google" | "microsoft";
-export type Mailbox = typeof account.$inferSelect & { providerId: Provider };
+export type { Mailbox, Provider } from "./mailbox-oauth";
 export type MailFolder = "inbox" | "sent" | "drafts" | "spam" | "trash" | "archive" | "all" | "starred";
 type Message = {
   id: string;
   sender: string;
   senderEmail?: string;
+  to?: string[];
   subject: string;
   preview: string;
   receivedAt: string;
@@ -92,8 +93,9 @@ export function hasCapability(row: Mailbox, capability: Capability) {
 
 export async function ownedMailbox(userId: string, id: string): Promise<Mailbox> {
   const [row] = await db.select().from(account).where(and(eq(account.id, id), eq(account.userId, userId)));
-  if (!row || (row.providerId !== "google" && row.providerId !== "microsoft")) throw new MailError(404, "Mailbox not found.");
-  return row as Mailbox;
+  const mailbox = asMailbox(row);
+  if (!mailbox) throw new MailError(404, "Mailbox not found.");
+  return mailbox;
 }
 export async function providerToken(row: Mailbox, headers: Headers, capability: Capability = "read") {
   if (!hasCapability(row, capability)) {
@@ -106,6 +108,7 @@ export async function providerToken(row: Mailbox, headers: Headers, capability: 
     });
     throw new MailError(403, "Reconnect this account to grant mailbox access.");
   }
+  if (row.separateGrant) return connectedMailboxToken(row);
   try {
     const result = await auth.api.getAccessToken({ body: { accountId: row.id }, headers });
     if (!result.accessToken) throw new Error();
@@ -130,6 +133,7 @@ export async function providerToken(row: Mailbox, headers: Headers, capability: 
   }
 }
 export async function offlineProviderToken(row: Mailbox) {
+  if (row.separateGrant && hasReadAccess(row)) return connectedMailboxToken(row);
   if (!hasReadAccess(row) || !row.refreshToken ||
     (row.refreshTokenExpiresAt && row.refreshTokenExpiresAt <= new Date())) {
     throw new MailError(401, "Reconnect this mailbox to enable background categorization.");
@@ -141,6 +145,15 @@ export async function offlineProviderToken(row: Mailbox) {
     // Better Auth resolves and refreshes this specific stored OAuth account.
   }
   throw new MailError(401, "Reconnect this mailbox to resume background categorization.");
+}
+
+async function connectedMailboxToken(row: Mailbox) {
+  try {
+    return await separateMailboxToken(row);
+  } catch (error) {
+    if (error instanceof MailboxReconnectError) throw new MailError(401, "Reconnect this mailbox to resume access.");
+    throw new MailError(502, "The mail provider is temporarily unavailable.");
+  }
 }
 
 export async function providerFetch(url: string, token: string, method = "GET", body?: unknown, extraHeaders?: Record<string, string>): Promise<any> {
@@ -174,14 +187,26 @@ const gmailSystemLabels = new Set([
   "CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS",
 ]);
 
+function graphPeople(items: { emailAddress?: { name?: string; address?: string } }[] | undefined) {
+  return (items ?? [])
+    .map((item) => {
+      const address = item.emailAddress?.address?.trim();
+      const name = item.emailAddress?.name?.trim();
+      return name || address || "";
+    })
+    .filter(Boolean);
+}
+
 function gmailMessage(data: any, includeBody: boolean): Message {
   const headers = new Map<string, string>((data.payload?.headers ?? []).map((h: any) => [String(h.name).toLowerCase(), String(h.value)]));
   const labelIds: string[] = (data.labelIds ?? []).map(String);
   const sender = parseMailboxAddress(headers.get("from") ?? "");
+  const recipients = parseMailboxAddressList(headers.get("to") ?? "");
   const message: Message = {
     id: data.id,
     sender: sender.name,
     senderEmail: sender.email,
+    to: recipients.map((recipient) => recipient.name),
     subject: headers.get("subject") ?? "(No subject)",
     preview: data.snippet ?? "",
     receivedAt: new Date(Number(data.internalDate) || 0).toISOString(),
@@ -203,6 +228,7 @@ function graphMessage(data: any, includeBody: boolean): Message {
     id: data.id,
     sender: from?.name || from?.address || "Unknown sender",
     senderEmail: typeof from?.address === "string" && from.address.trim() ? from.address.trim() : undefined,
+    to: graphPeople(data.toRecipients),
     subject: data.subject || "(No subject)",
     preview: data.bodyPreview ?? "",
     receivedAt: data.receivedDateTime,
@@ -221,7 +247,7 @@ export async function loadMessage(row: Mailbox, token: string, id: string, full 
     const params = new URLSearchParams({ format: "full" });
     return gmailMessage(await providerFetch(`${gmailBase}/${encodeURIComponent(id)}?${params}`, token), full);
   }
-  const fields = "id,subject,from,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories" + (full ? ",body" : "");
+  const fields = "id,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories" + (full ? ",body" : "");
   return graphMessage(await providerFetch(`${graphBase}/${encodeURIComponent(id)}?$select=${fields}`, token), full);
 }
 export async function listMessages(row: Mailbox, token: string, requested: number, cursor?: string, folder: MailFolder = "inbox") {
@@ -245,7 +271,7 @@ export async function listMessages(row: Mailbox, token: string, requested: numbe
     const messages = await Promise.all((result.messages ?? []).map((item: any) => loadMessage(row, token, item.id)));
     return { messages, nextCursor: result.nextPageToken ?? null };
   }
-  const params = new URLSearchParams({ "$top": String(requested), "$select": "id,subject,from,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories", "$orderby": "receivedDateTime desc" });
+  const params = new URLSearchParams({ "$top": String(requested), "$select": "id,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories", "$orderby": "receivedDateTime desc" });
   if (cursor) {
     try {
       const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));

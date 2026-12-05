@@ -87,7 +87,7 @@ export function invalidateMailboxAccounts() {
 
 function invalidateAfterWrite(path: string, method: string, body: RequestInit["body"]) {
   const match = /^(\/v1\/mailboxes\/[^/]+)\/(messages|drafts|categorization)(?:\/|$)/.exec(path);
-  if (!match || !["POST", "PUT", "PATCH", "DELETE"].includes(method) || path.endsWith("/batch-get") || path.endsWith("/propose")) return;
+  if (!match || !["POST", "PUT", "PATCH", "DELETE"].includes(method) || path.split("?", 1)[0]?.endsWith("/batch-get") || path.endsWith("/propose")) return;
   const [, mailbox, resource] = match;
   const messagePath = path.replace(/\/category$/, "");
   if (resource === "messages" && method === "PATCH" && typeof body === "string") {

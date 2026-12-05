@@ -4,8 +4,9 @@ import { eq } from "drizzle-orm";
 import { account } from "../../db/auth-schema";
 import { db } from "../../db/client";
 import { accountReference, diagnostic, errorKind } from "../../lib/diagnostics";
-import { MailError, validId, ownedMailbox, providerToken, loadMessage, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
+import { MailError, validId, ownedMailbox, hasCapability, providerToken, loadMessage, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
+import { asMailbox } from "../../services/mailbox-oauth";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
 import { applyTaxonomy, beginCategorization, categorizationApplySnapshot, categorizationStatus, categorySnapshot, categoryViews, deleteCategoryView, enqueue, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
 import { proposeCategories, titleCaseCategory, validCategories, validPrompt, validViewName, type Summary } from "../../services/categorization";
@@ -27,7 +28,9 @@ mailboxes.onError((error, c) => {
 });
 mailboxes.get("/", async (c) => {
   const rows = await db.select().from(account).where(eq(account.userId, c.get("session")!.user.id));
-  const supported = rows.filter((row): row is Mailbox => row.providerId === "google" || row.providerId === "microsoft");
+  const supported = rows.map(asMailbox).filter((row): row is Mailbox =>
+    !!row && (row.separateGrant || !!row.mailboxEmail || hasCapability(row, "read") ||
+      hasCapability(row, "modify") || hasCapability(row, "send")));
   return c.json({ mailboxes: await Promise.all(supported.map((row) => mailboxDetails(row, c.req.raw.headers))) });
 });
 mailboxes.get("/:mailboxId", async (c) => {
@@ -139,11 +142,12 @@ mailboxes.get("/:mailboxId/messages", async (c) => {
   if (cursor && (cursor.length > 4096 || /[\x00-\x1f]/.test(cursor))) throw new MailError(400, "Invalid cursor.");
   const folder = parseMailFolder(c.req.query("folder"));
   const view = parseCategoryView(c.req.query("view"));
+  const fetchedAt = Date.now();
   const page = await listLabeledMessages(row, token, requested, cursor, folder, c.req.queries("label") ?? []);
   try {
     const [snapshot] = await Promise.all([
       categorySnapshot(row.id, page.messages.map((message: Summary) => message.id), view),
-      folder === "inbox" && process.env.CATEGORIZATION_INBOX_FALLBACK !== "false" ? enqueue(row.id, page.messages) : Promise.resolve(),
+      folder === "inbox" && process.env.CATEGORIZATION_INBOX_FALLBACK !== "false" ? enqueue(row.id, page.messages, undefined, fetchedAt) : Promise.resolve(),
     ]);
     return c.json({ ...page, taxonomy: snapshot.taxonomy, messages: page.messages.map((message: Summary) => {
       const category = snapshot.results.get(message.id);
@@ -208,6 +212,13 @@ mailboxes.post("/:mailboxId/messages/batch-get", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   const body = await c.req.json().catch(() => null);
   if (!Array.isArray(body?.ids) || body.ids.length < 1 || body.ids.length > 20 || body.ids.some((id: unknown) => typeof id !== "string" || !validId(id))) throw new MailError(400, "Provide between 1 and 20 message IDs.");
+  if (c.req.query("fields") === "category") {
+    const snapshot = await categorySnapshot(row.id, body.ids, parseCategoryView(c.req.query("view")));
+    return c.json({
+      taxonomy: snapshot.taxonomy,
+      results: body.ids.map((id: string) => ({ id, message: { id, category: snapshot.results.get(id) } })),
+    });
+  }
   const token = await providerToken(row, c.req.raw.headers);
   const results = await Promise.all(body.ids.map(async (id: string) => { try { return { id, message: await loadMessage(row, token, id, true) }; } catch { return { id, error: "Could not load message." }; } }));
   try {

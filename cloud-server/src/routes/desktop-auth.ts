@@ -1,7 +1,11 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
+import { getCookie, setCookie, deleteCookie } from "hono/cookie";
+import { bodyLimit } from "hono/body-limit";
 import { auth } from "../lib/auth";
 import { diagnostic, errorKind, scopeSummary } from "../lib/diagnostics";
+import { ownedMailbox } from "../services/mail";
+import { exchangeMailboxAuthorization, mailboxAuthorizationURL, MailboxConnectionError, mailboxSessionLive, saveMailboxGrant } from "../services/mailbox-oauth";
 
 type Provider = "google" | "microsoft";
 type Flow = {
@@ -9,16 +13,36 @@ type Flow = {
   trace: string;
   secret: Buffer;
   expires: number;
-  status: "pending" | "started" | "failed" | "complete";
+  status: "pending" | "started" | "exchanging" | "saving" | "canceled" | "failed" | "complete";
   token?: string;
-  authorization?: string;
-  scopes?: string[];
+  mailbox?: {
+    userId: string;
+    sessionId: string;
+    reconnectId?: string;
+    loginHint?: string;
+    state?: string;
+    verifier?: string;
+    browserProof?: string;
+    mailboxId?: string;
+    message?: string;
+  };
 };
 
 const flows = new Map<string, Flow>();
 const path = "/api/auth/desktop";
 const ttl = 5 * 60_000;
 const origin = new URL(process.env.BETTER_AUTH_URL ?? "http://localhost:3000").origin;
+const callbackPath = path + "/mailbox-callback";
+
+function bearerSession(authorization: string | undefined) {
+  if (!authorization?.startsWith("Bearer ")) return null;
+  return auth.api.getSession({ headers: new Headers({ Authorization: authorization }) });
+}
+
+async function sameSession(flow: NonNullable<Flow["mailbox"]>, authorization: string) {
+  const session = await bearerSession(authorization);
+  return session?.session.id === flow.sessionId && session.user.id === flow.userId;
+}
 
 function getFlow(id: string) {
   const flow = flows.get(id);
@@ -32,7 +56,7 @@ desktopAuth.use("*", async (c, next) => {
   c.header("Cache-Control", "no-store");
   c.header("Referrer-Policy", "no-referrer");
   await next();
-});
+}, bodyLimit({ maxSize: 4096 }));
 
 desktopAuth.post("/create", async (c) => {
   const body: unknown = await c.req.json().catch(() => null);
@@ -47,20 +71,25 @@ desktopAuth.post("/create", async (c) => {
     return c.json({ message: "This provider needs OAuth credentials on the Mailbit server." }, 503);
   }
 
-  const permission = body && typeof body === "object" && "permission" in body ? body.permission : undefined;
-  let authorization: string | undefined;
-  let scopes: string[] | undefined;
-  if (permission !== undefined) {
-    if (permission !== "read" && permission !== "modify" && permission !== "send") {
-      return c.json({ message: "Unknown mailbox permission." }, 400);
-    }
-    authorization = c.req.header("Authorization");
-    if (!authorization?.startsWith("Bearer ") || !await auth.api.getSession({ headers: new Headers({ Authorization: authorization }) })) {
+  const input = body as Record<string, unknown>;
+  if ((input.intent !== undefined && input.intent !== "mailbox") || "permission" in input ||
+      (input.mailboxId !== undefined && (input.intent !== "mailbox" || typeof input.mailboxId !== "string" || input.mailboxId.length > 512))) {
+    return c.json({ message: "Invalid authorization request." }, 400);
+  }
+  let mailbox: Flow["mailbox"];
+  if (input.intent === "mailbox") {
+    const authorization = c.req.header("Authorization");
+    const session = await bearerSession(authorization);
+    if (!authorization || !session) {
       return c.json({ message: "Sign in to connect a mailbox." }, 401);
     }
-    const gmail = { read: "readonly", modify: "modify", send: "send" };
-    const graph = { read: "Mail.Read", modify: "Mail.ReadWrite", send: "Mail.Send" };
-    scopes = [provider === "google" ? "https://www.googleapis.com/auth/gmail." + gmail[permission] : graph[permission]];
+    mailbox = { userId: session.user.id, sessionId: session.session.id };
+    if (typeof input.mailboxId === "string") {
+      const row = await ownedMailbox(session.user.id, input.mailboxId).catch(() => null);
+      if (!row || row.providerId !== provider) return c.json({ message: "Mailbox not found." }, 404);
+      mailbox.reconnectId = row.id;
+      mailbox.loginHint = row.mailboxEmail ?? undefined;
+    }
   }
 
   for (const [id] of flows) getFlow(id);
@@ -68,8 +97,8 @@ desktopAuth.post("/create", async (c) => {
   const id = randomBytes(24).toString("hex");
   const secret = randomBytes(32);
   const trace = randomBytes(6).toString("hex");
-  flows.set(id, { provider, trace, secret, authorization, scopes, expires: Date.now() + ttl, status: "pending" });
-  diagnostic("oauth.flow_created", { provider, trace, mode: scopes ? "link" : "sign_in", ...scopeSummary(scopes?.join(" ")) });
+  flows.set(id, { provider, trace, secret, mailbox, expires: Date.now() + ttl, status: "pending" });
+  diagnostic("oauth.flow_created", { provider, trace, mode: mailbox ? "link" : "sign_in" });
   return c.json({ id, secret: secret.toString("hex"), url: `${origin}${path}/start/${id}` });
 });
 
@@ -80,18 +109,24 @@ desktopAuth.get("/start/:id", async (c) => {
   flow.status = "started";
 
   try {
-    const authorization = flow.authorization;
-    delete flow.authorization;
-    const endpoint = authorization ? "link-social" : "sign-in/social";
-    const response = await auth.handler(new Request(`${origin}/api/auth/${endpoint}`, {
+    if (flow.mailbox) {
+      const mailbox = flow.mailbox;
+      if (!await mailboxSessionLive(mailbox.sessionId, mailbox.userId)) throw new Error("Mailbit session expired");
+      mailbox.state = `${id}.${randomBytes(32).toString("hex")}`;
+      mailbox.verifier = randomBytes(32).toString("base64url");
+      mailbox.browserProof = randomBytes(32).toString("hex");
+      const url = await mailboxAuthorizationURL(flow.provider, `${origin}${callbackPath}/${flow.provider}`,
+        mailbox.state, mailbox.verifier, mailbox.loginHint);
+      setCookie(c, `mailbit_connect_${id}`, mailbox.browserProof, {
+        httpOnly: true, secure: origin.startsWith("https:"), sameSite: "Lax", path: callbackPath, maxAge: ttl / 1000,
+      });
+      return c.redirect(url.href, 303);
+    }
+    const response = await auth.handler(new Request(`${origin}/api/auth/sign-in/social`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Origin: origin, ...(authorization ? { Authorization: authorization } : {}) },
+      headers: { "Content-Type": "application/json", Origin: origin },
       body: JSON.stringify({
         provider: flow.provider,
-        scopes: flow.scopes,
-        additionalParams: flow.provider === "google"
-          ? { access_type: "offline", prompt: "consent", include_granted_scopes: "true" }
-          : { prompt: "consent" },
         callbackURL: `${origin}${path}/finish/${id}`,
         errorCallbackURL: `${origin}${path}/failed/${id}`,
         disableRedirect: true,
@@ -107,7 +142,7 @@ desktopAuth.get("/start/:id", async (c) => {
     diagnostic("oauth.authorization_started", {
       provider: flow.provider,
       trace: flow.trace,
-      mode: flow.scopes ? "link" : "sign_in",
+      mode: "sign_in",
       ...scopeSummary(destination.searchParams.get("scope")),
     });
     const headers = new Headers({ Location: destination.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
@@ -117,6 +152,44 @@ desktopAuth.get("/start/:id", async (c) => {
     flow.status = "failed";
     diagnostic("oauth.authorization_failed", { provider: flow.provider, trace: flow.trace, reason: errorKind(error) });
     return c.text("Mailbit could not start sign-in. Return to the app and try again.", 502);
+  }
+});
+
+function matchesSecret(expected: string | undefined, actual: string | undefined) {
+  return !!expected && !!actual && expected.length === actual.length &&
+    Buffer.byteLength(expected) === Buffer.byteLength(actual) &&
+    timingSafeEqual(Buffer.from(expected), Buffer.from(actual));
+}
+
+desktopAuth.get("/mailbox-callback/:provider", async (c) => {
+  const state = c.req.query("state");
+  const id = /^([a-f0-9]{48})\.[a-f0-9]{64}$/.exec(state ?? "")?.[1];
+  const flow = id ? getFlow(id) : undefined;
+  const mailbox = flow?.mailbox;
+  if (!id || !flow || !mailbox || flow.status !== "started" || c.req.param("provider") !== flow.provider ||
+      !matchesSecret(mailbox.state, state) || !matchesSecret(mailbox.browserProof, getCookie(c, `mailbit_connect_${id}`)) ||
+      !mailbox.verifier) return c.text("Invalid or expired mailbox connection. Return to Mailbit.", 400);
+  deleteCookie(c, `mailbit_connect_${id}`, { path: callbackPath });
+  flow.status = "exchanging";
+  const code = c.req.query("code");
+  if (!code || c.req.query("error")) {
+    flow.status = c.req.query("error") === "access_denied" ? "canceled" : "failed";
+    return c.text("Mailbox connection did not complete. Return to Mailbit.");
+  }
+  try {
+    if (!await mailboxSessionLive(mailbox.sessionId, mailbox.userId)) throw new MailboxConnectionError("Your Mailbit session changed. Try again.");
+    const grant = await exchangeMailboxAuthorization(flow.provider, `${origin}${callbackPath}/${flow.provider}`, code, mailbox.verifier);
+    if (getFlow(id) !== flow || (flow.status as Flow["status"]) === "canceled") return c.text("Mailbox connection was canceled or expired.");
+    flow.status = "saving";
+    mailbox.mailboxId = await saveMailboxGrant(mailbox.userId, flow.provider, grant, {
+      sessionId: mailbox.sessionId, reconnectId: mailbox.reconnectId, isCurrent: () => getFlow(id) === flow,
+    });
+    flow.status = "complete";
+    return c.text("Mailbox connected. You can close this tab and return to Mailbit.");
+  } catch (error) {
+    if ((flow.status as Flow["status"]) !== "canceled") flow.status = "failed";
+    if (error instanceof MailboxConnectionError) mailbox.message = error.message;
+    return c.text("Could not connect this mailbox. Return to Mailbit for details.", 400);
   }
 });
 
@@ -139,19 +212,36 @@ desktopAuth.post("/poll/:id", async (c) => {
     || !timingSafeEqual(flow.secret, Buffer.from(secret, "hex"))) {
     return c.json({ message: "This sign-in attempt expired. Try again." }, 410);
   }
+  if (flow.mailbox) {
+    const authorization = c.req.header("Authorization");
+    if (!authorization || !await sameSession(flow.mailbox, authorization)) {
+      return c.json({ message: "Your Mailbit session changed. Try again." }, 401);
+    }
+    if (flow.status === "complete") return c.json({ status: "complete", mailboxId: flow.mailbox.mailboxId });
+    if (flow.status === "canceled") return c.json({ status: "canceled" });
+    if (flow.status === "failed") return c.json({ status: "failed", message: flow.mailbox.message ?? "Could not connect the mailbox." });
+    return c.json({ status: "pending" });
+  }
   if (flow.status === "failed") {
     flows.delete(id);
     return c.json({ message: "Provider sign-in did not complete. Try again." }, 400);
   }
   if (flow.status !== "complete") return c.json({ status: "pending" });
-  if (flow.scopes) {
-    flows.delete(id);
-    return c.json({ status: "complete" });
-  }
   const token = flow.token;
   if (!token) return c.json({ message: "This sign-in attempt was already used." }, 410);
   delete flow.token;
   return c.json({ status: "complete", token });
+});
+
+desktopAuth.post("/cancel/:id", async (c) => {
+  const flow = getFlow(c.req.param("id"));
+  const body = await c.req.json().catch(() => null);
+  const authorization = c.req.header("Authorization");
+  if (!flow?.mailbox || !matchesSecret(flow.secret.toString("hex"), typeof body?.secret === "string" ? body.secret : undefined) ||
+      !authorization || !await sameSession(flow.mailbox, authorization)) return c.body(null, 404);
+  if (flow.status === "saving" || flow.status === "complete") return c.body(null, 409);
+  if (flow.status !== "failed") flow.status = "canceled";
+  return c.body(null, 204);
 });
 
 export async function handleAuth(request: Request) {
@@ -174,9 +264,9 @@ export async function handleAuth(request: Request) {
   const match = destination.pathname.match(/^\/api\/auth\/desktop\/(finish|failed)\/([a-f0-9]{48})$/);
   if (!match) return response;
   const flow = getFlow(match[2]);
-  if (!flow || flow.provider !== provider || flow.status !== "started") return response;
+  if (!flow || flow.mailbox || flow.provider !== provider || flow.status !== "started") return response;
   const token = match[1] === "finish" ? response.headers.get("set-auth-token") : null;
-  if (token || (flow.scopes && match[1] === "finish")) {
+  if (token) {
     if (token) flow.token = token;
     flow.status = "complete";
   } else {
@@ -185,7 +275,7 @@ export async function handleAuth(request: Request) {
   diagnostic("oauth.flow_finished", {
     provider: flow.provider,
     trace: flow.trace,
-    mode: flow.scopes ? "link" : "sign_in",
+    mode: "sign_in",
     outcome: flow.status,
   });
   return response;

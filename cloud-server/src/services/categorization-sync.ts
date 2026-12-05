@@ -6,6 +6,7 @@ import { db } from "../db/client";
 import { queueSummaries, scheduleBackfills } from "./categorization-jobs";
 import type { Summary } from "./categorization";
 import { loadMessage, MailError, offlineProviderToken, providerFetch, validId, type Mailbox } from "./mail";
+import { asMailbox } from "./mailbox-oauth";
 
 const gmail = "https://gmail.googleapis.com/gmail/v1/users/me";
 const graph = "https://graph.microsoft.com/v1.0";
@@ -85,8 +86,8 @@ async function gmailChanges(row: Mailbox, token: string, job: SyncJob): Promise<
   }
   const summaries: Summary[] = [];
   const messageIds = [...ids];
-  for (let offset = 0; offset < messageIds.length; offset += 10) {
-    const batch = await Promise.all(messageIds.slice(offset, offset + 10).map(async (id) => {
+  for (let offset = 0; offset < messageIds.length; offset += 4) {
+    const batch = await Promise.all(messageIds.slice(offset, offset + 4).map(async (id) => {
       try {
         return await loadMessage(row, token, id);
       } catch (error) {
@@ -171,21 +172,24 @@ export async function runIncomingSyncOnce(tokenFor: typeof offlineProviderToken 
     return next;
   });
   if (!claimed?.generation) return false;
-  const { row, job, generation } = claimed;
+  const { job, generation } = claimed;
   const owned = and(eq(sync.mailboxId, job.mailboxId), eq(sync.lease, lease));
   try {
-    const token = await tokenFor(row as Mailbox);
+    const row = asMailbox(claimed.row);
+    if (!row) throw new MailError(404, "Mailbox not found.");
+    const token = await tokenFor(row);
+    const fetchedAt = Date.now();
     let page: ChangePage;
     if (row.providerId === "google") {
       if (!job.checkpoint || !job.expiresAt || job.expiresAt.getTime() < Date.now() + day) {
         const watch = await gmailWatch(token, job);
         const [saved] = await db.update(sync).set({ address: watch.address, expiresAt: watch.expiresAt }).where(owned).returning();
         if (!saved) return true;
-        page = job.checkpoint ? await gmailChanges(row as Mailbox, token, job) : {
+        page = job.checkpoint ? await gmailChanges(row, token, job) : {
           summaries: [], checkpoint: watch.initialCheckpoint, pageCursor: null, initializing: false, recoveryBackfill: true,
         };
       } else {
-        page = await gmailChanges(row as Mailbox, token, job);
+        page = await gmailChanges(row, token, job);
       }
     } else {
       if (!job.expiresAt || job.expiresAt.getTime() < Date.now() + day) {
@@ -210,7 +214,7 @@ export async function runIncomingSyncOnce(tokenFor: typeof offlineProviderToken 
         await tx.execute(sql`delete from categorization_backfill where mailbox_id = ${job.mailboxId}`);
         await scheduleBackfills(tx, job.mailboxId, versions);
       }
-      await queueSummaries(tx, job.mailboxId, versions, summaries, true);
+      await queueSummaries(tx, job.mailboxId, versions, summaries, true, fetchedAt);
     });
   } catch (error) {
     const status = error instanceof MailError ? error.status : undefined;

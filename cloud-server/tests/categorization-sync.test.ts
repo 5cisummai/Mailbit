@@ -114,7 +114,7 @@ for (const provider of ["google", "microsoft"] as const) {
       }
       expect(await items()).toMatchObject([{ messageId: "new", incoming: true, category: null }]);
       expect(await runCategorizationOnce("test", async () => "primary")).toBe(true);
-      expect(await items()).toMatchObject([{ messageId: "new", summary: null, category: "primary" }]);
+      expect(await items()).toMatchObject([{ messageId: "new", payloadId: null, category: "primary" }]);
       expect(providerWrites).toBe(1);
       expect(tokenRefreshes).toBe(1);
       // Force a scheduled reconciliation without delivering a notification.

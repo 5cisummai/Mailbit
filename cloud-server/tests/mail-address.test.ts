@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseMailboxAddress } from "../src/services/mail-address";
+import { parseMailboxAddress, parseMailboxAddressList } from "../src/services/mail-address";
 
 describe("parseMailboxAddress", () => {
   test("prefers display name over angle-bracketed address", () => {
@@ -25,5 +25,26 @@ describe("parseMailboxAddress", () => {
       name: "foo@example.com",
       email: "foo@example.com",
     });
+  });
+});
+
+describe("parseMailboxAddressList", () => {
+  test("splits comma-separated mailboxes", () => {
+    expect(parseMailboxAddressList("Alice <a@example.com>, bob@example.com")).toEqual([
+      { name: "Alice", email: "a@example.com" },
+      { name: "bob@example.com", email: "bob@example.com" },
+    ]);
+  });
+
+  test("keeps commas inside quoted display names", () => {
+    expect(parseMailboxAddressList('"Smith, Jane" <jane@example.com>, Sam <sam@example.com>')).toEqual([
+      { name: "Smith, Jane", email: "jane@example.com" },
+      { name: "Sam", email: "sam@example.com" },
+    ]);
+  });
+
+  test("returns an empty list for blank input", () => {
+    expect(parseMailboxAddressList("")).toEqual([]);
+    expect(parseMailboxAddressList("   ")).toEqual([]);
   });
 });

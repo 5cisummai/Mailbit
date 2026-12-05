@@ -18,7 +18,7 @@ test("refreshes all loaded ids in bounded batches without changing pagination", 
     () => 1, (batch) => { refreshed.push(...batch.results.map((entry) => entry.id)); return "continue"; });
   expect(result.failed).toBe(false);
   expect(calls.map((call) => call.ids.length)).toEqual([20, 20, 3]);
-  expect(calls.every((call) => call.path === "/v1/mailboxes/mail%2Fbox/messages/batch-get")).toBe(true);
+  expect(calls.every((call) => call.path === "/v1/mailboxes/mail%2Fbox/messages/batch-get?fields=category")).toBe(true);
   expect(refreshed).toEqual(ids);
 });
 

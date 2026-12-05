@@ -19,15 +19,16 @@ Bun + Hono + PostgreSQL + Drizzle Kit + Better Auth server.
 
    Set `DATABASE_URL` and replace `BETTER_AUTH_SECRET` with a long random value.
 
-3. Start PostgreSQL, generate the Drizzle artifacts, push the schema, and run the dev server:
+3. Start PostgreSQL and Redis, push the schema, and run the dev server.
 
    ```bash
    bun run dev:setup
    ```
 
-The `dev:setup` script runs `docker compose up -d --wait postgres`,
-`db:generate-auth`, `db:generate`, `db:push`, and then `dev`. Docker
-must be installed and running.
+The `dev:setup` script starts the local containers, runs `db:push`, then starts
+the server. After editing the Drizzle schema, rerun `bun run db:push` from
+`cloud-server` against your local database. Review any data-loss prompt before
+accepting it.
 
 To run only the server after the database is already ready:
 
@@ -55,10 +56,10 @@ generated tables are in `src/db/auth-schema.ts`.
 Add each provider's client ID and secret to `.env` and restart the API.
 A provider is enabled when both of its values are set.
 
-| Provider ID | Environment variables | Local callback URL |
-| --- | --- | --- |
-| `google` | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | `http://localhost:3000/api/auth/callback/google` |
-| `microsoft` | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | `http://localhost:3000/api/auth/callback/microsoft` |
+| Provider ID | Environment variables | Local sign-in callback | Local mailbox callback |
+| --- | --- | --- | --- |
+| `google` | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | `http://localhost:3000/api/auth/callback/google` | `http://localhost:3000/api/auth/desktop/mailbox-callback/google` |
+| `microsoft` | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | `http://localhost:3000/api/auth/callback/microsoft` | `http://localhost:3000/api/auth/desktop/mailbox-callback/microsoft` |
 
 Create a Google OAuth client for a Web application. In Microsoft Entra,
 register a Web redirect URI and select the account type that includes
@@ -67,14 +68,16 @@ both organizational directories and personal Microsoft accounts. Add
 For other environments, register the callback URLs using the corresponding
 `BETTER_AUTH_URL`.
 
-Sign-in requests mailbox read/write and send access (`gmail.modify` + `gmail.send`,
-or `Mail.ReadWrite` + `Mail.Send`), Google contact photos (`contacts.readonly`), and
-offline access, in addition to identity scopes. Enable the Gmail API and People API in
+Sign-in requests identity scopes. Connecting a mailbox from Account settings
+requests mailbox read/write and send access (`gmail.modify` + `gmail.send`,
+or `Mail.ReadWrite` + `Mail.Send`), contact access, and offline access.
+Enable the Gmail API and People API in
 the Google Cloud project. New Google apps in testing mode only work for configured test
 users; restricted scopes can require Google verification before broader release.
 Microsoft organization policies can require administrator consent.
-Users who signed in before these scopes were added must sign out and sign in again to
-grant them.
+Existing mailbox grants keep working. Use Reconnect in Account settings to
+refresh permissions while staying signed in. Preserve the mailbox identity
+index when regenerating the auth schema.
 
 ### Permission diagnostics
 
@@ -112,8 +115,8 @@ Run the database-backed server suite with:
 bun run test:integration
 ```
 
-This starts a fresh PostgreSQL 16 container on a temporary local port, applies
-all checked-in migrations, runs the suite, and removes the container on exit.
+This starts disposable PostgreSQL and Redis containers, pushes the current
+schema, runs the suite, and removes both containers on exit.
 Docker and installed Bun dependencies are required. Tests use a fixed
 `mailbit_test` database name inside that disposable container. A Bun test
 preload refuses execution without the integration runner marker and that exact
@@ -137,7 +140,7 @@ reset at midnight UTC on the first of each month, and do not roll over.
 Upgrades increase the current month's allowance without resetting usage.
 Subscriptions renew separately on the Stripe billing date.
 
-1. Apply migrations. In Stripe test mode, create recurring monthly USD Prices
+1. Push the local schema. In Stripe test mode, create recurring monthly USD Prices
    for Plus ($10) and Pro ($30), enable the Customer Portal, and set
    `STRIPE_SECRET_KEY`, `STRIPE_PLUS_PRICE_ID`, `STRIPE_PRO_PRICE_ID`, and
    `BILLING_RETURN_URL` (a fixed HTTPS page).
@@ -167,7 +170,7 @@ over-bound charges before raising quota or switching models.
 
 #### Categorization
 
-Apply migrations before starting the API and worker. Use an AI Gateway project
+Push the local schema before starting the API and worker. Use an AI Gateway project
 with Gateway-managed provider credentials (no BYOK). Run
 `bun src/probe-categorization.ts` to compare Jev and d1.2 and test the proposal
 model on synthetic emails.
@@ -198,6 +201,20 @@ Message lists and message details include `category` for completed
 classifications. Status includes discovery progress and any reconnect or retry
 state for background intake. Completed classifications and manual overrides are
 stored per view in Mailbit. Categorization never writes provider labels.
+
+Queued excerpts live in dedicated memory-only Redis for at most two hours
+from fetch time. Set `CATEGORIZATION_REDIS_URL` on the API and the worker.
+Provision Redis with snapshots and append-only persistence disabled, no backups
+or persistent volumes, and restrict access to the Mailbit services. The Redis
+connection checks the persistence settings. Ensure infrastructure snapshots
+and crash dumps exclude this instance. Postgres stores job metadata and
+category results, and AI Filter proposals still process inbox samples in memory.
+
+If your local database still has the old summary column, stop the API and worker
+before pushing the current schema. The push drops that column. Existing saved
+categories and overrides remain available. Stop and re-enable categorization
+to discard old unfinished jobs and start a new backfill. Existing backups and
+recovery logs may still contain old summaries.
 
 To roll out incoming sync, set `CATEGORIZATION_INCOMING_SYNC=true` on both the
 API and worker and give both processes the same database and Better Auth
@@ -272,7 +289,6 @@ the Cloudflare Worker origin, shared signing secret, and CORS origins.
 
 ### User settings API
 
-Apply the Drizzle migrations with `bun run db:migrate` before using this API.
 The settings table is owned by the Mailbit user and is deleted with that user.
 Use a Mailbit session for `GET /v1/settings` and `PATCH /v1/settings`.
 Both return `{ "settings": { ... } }` with `Cache-Control: no-store`. A new
@@ -304,24 +320,29 @@ Settings coverage is included in `bun run test:integration`.
 
 Use a Mailbit bearer session. `GET /v1/mailboxes` lists the current user's Google
 and Microsoft accounts; `GET /v1/mailboxes/:mailboxId` returns one owned account
-or 404. Each contains `id`, `provider`, `email`, `connected`, `canRead`,
-`canModify`, and `canSend`. The email is retrieved from the provider and is null
-if unavailable; it is never inferred from the Mailbit user's email. These
-responses are not cacheable and never include provider credentials. `connected`
-means the stored grant includes mail read access, not that the provider token
-has been verified recently. Capability flags also reflect stored scopes, which
-can be stale or revoked. Message list and detail routes are under
+or 404. Each contains `id`, `provider`, `email`, `connected`, `status`, `canRead`,
+`canModify`, and `canSend`. The email comes from the provider and persists for
+newly connected mailboxes. Responses are not cacheable and never include
+provider credentials. A provider read check distinguishes `connected`,
+`needs_reconnect`, and `unavailable`. Capability flags reflect the granted scopes.
+Message list and detail routes are under
 `/v1/mailboxes/:mailboxId/messages`.
 
 There is no mailbox disconnect endpoint. Safe disconnect requires provider
 revocation/unlink behavior and safeguards for accounts used to sign in.
 
-To connect a provider or grant another permission, start the existing desktop browser
-handoff with `POST /api/auth/desktop/create` and a JSON body with `provider` and
-`permission` (`read`, `modify`, or `send`). Open the returned URL and poll using
-the returned ID and secret. A successful link returns `status: "complete"` and
-keeps the original app session. Better Auth applies its existing account linking
-rules, including matching email addresses for newly linked accounts.
+Start a mailbox connection with an authenticated `POST /api/auth/desktop/create`
+and `{"provider":"google","intent":"mailbox"}` (or `"microsoft"`). Include
+`mailboxId` to reconnect a specific existing mailbox. Open the returned URL and
+poll `POST /api/auth/desktop/poll/:id` with the same bearer session and the
+returned secret. Status is `pending`, `complete`, `canceled`, or `failed`.
+Completion returns the mailbox ID. Cancel an in-flight attempt with
+`POST /api/auth/desktop/cancel/:id` and the same credentials.
+
+Each grant is tied to the verified provider account ID, so distinct addresses
+can belong to one Mailbit user. Reconnect requires the original provider account
+and updates its grant in place. A newly connected mailbox does not become a
+Mailbit sign-in method.
 
 - `PATCH /v1/mailboxes/:mailboxId/messages/:messageId` accepts `{ "action": "read" }`.
   Supported actions are `read`, `unread`, `archive`, and `trash`.

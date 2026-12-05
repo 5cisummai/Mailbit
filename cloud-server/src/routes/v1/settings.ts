@@ -12,7 +12,7 @@ const choices = {
   mailListDensity: ["comfortable", "balanced", "compact"],
   mailListAvatars: ["always", "photos", "never"],
   readingTextSize: ["small", "normal", "large"],
-  markRead: ["opening", "manual"],
+  markRead: ["opening", "after5", "after10", "manual"],
 } as const;
 const booleanKeys = ["mailListLabels", "mailListSnippets", "plainTextReading"] as const;
 

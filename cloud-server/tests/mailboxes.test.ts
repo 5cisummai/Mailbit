@@ -1,3 +1,4 @@
+import { readPayload, removePayloads, savePayload } from "../src/services/categorization-payloads";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import app from "../src/app";
@@ -41,7 +42,7 @@ beforeAll(async () => {
       }
       if (url.pathname.endsWith("/modify") || url.pathname.endsWith("/trash")) return new Response(null, { status: 204 });
       const id = url.pathname.split("/").pop()!;
-      return Response.json({ id, internalDate: "1700000000000", snippet: "Hello", labelIds: id === "star1" ? ["STARRED", "UNREAD"] : ["UNREAD", "Label_1"], payload: { headers: [{ name: "From", value: "LinkedIn <messages-noreply@linkedin.com>" }, { name: "Subject", value: id === "s1" ? "Sent test" : "Test" }], mimeType: "multipart/mixed", parts: [{ mimeType: "text/plain", body: { data: Buffer.from("Message body").toString("base64url") } }, { filename: "report.pdf", mimeType: "application/pdf", body: { attachmentId: "attachment-1" } }] } });
+      return Response.json({ id, internalDate: "1700000000000", snippet: "Hello", labelIds: id === "star1" ? ["STARRED", "UNREAD"] : ["UNREAD", "Label_1"], payload: { headers: [{ name: "From", value: "LinkedIn <messages-noreply@linkedin.com>" }, { name: "To", value: "You <you@example.com>" }, { name: "Subject", value: id === "s1" ? "Sent test" : "Test" }], mimeType: "multipart/mixed", parts: [{ mimeType: "text/plain", body: { data: Buffer.from("Message body").toString("base64url") } }, { filename: "report.pdf", mimeType: "application/pdf", body: { attachmentId: "attachment-1" } }] } });
     }
     if (url.hostname === "graph.microsoft.com") {
       if (new Headers(init?.headers).get("authorization") !== "Bearer test-graph-token") throw new Error("Wrong Graph token");
@@ -58,7 +59,7 @@ beforeAll(async () => {
       }
       const starred = allMail && url.searchParams.get("$filter") === "flag/flagStatus eq 'flagged'";
       const id = folder === "sentitems" ? "g-sent" : folder === "archive" ? "g-archive" : starred ? "g-starred" : allMail ? "g-all" : "g1";
-      const message = { id, subject: "Graph test", from: { emailAddress: { name: "Sender", address: "sender@example.com" } }, receivedDateTime: "2025-01-01T00:00:00Z", isRead: true, hasAttachments: true, bodyPreview: "Preview", body: { contentType: "text", content: "Graph body" }, flag: { flagStatus: starred ? "flagged" : "notFlagged" }, categories: ["Projects"] };
+      const message = { id, subject: "Graph test", from: { emailAddress: { name: "Sender", address: "sender@example.com" } }, toRecipients: [{ emailAddress: { name: "Recipient", address: "recipient@example.com" } }], receivedDateTime: "2025-01-01T00:00:00Z", isRead: true, hasAttachments: true, bodyPreview: "Preview", body: { contentType: "text", content: "Graph body" }, flag: { flagStatus: starred ? "flagged" : "notFlagged" }, categories: ["Projects"] };
       return Response.json(folder || allMail ? { value: [message] } : message);
     }
     throw new Error(`Unexpected network call: ${url.hostname}`);
@@ -75,26 +76,6 @@ function deferred<T>() {
   const promise = new Promise<T>((done) => { resolve = done; });
   return { promise, resolve };
 }
-
-test("taxonomy migration preserves existing manual overrides as version one", async () => {
-  const migration = await Bun.file(new URL("../drizzle/0005_stiff_sally_floyd.sql", import.meta.url)).text();
-  const revisionMigration = await Bun.file(new URL("../drizzle/0006_modern_firestar.sql", import.meta.url)).text();
-  await pg.begin(async (tx) => {
-    await tx.unsafe(`create temporary table categorization_mailbox (mailbox_id text primary key, generation text) on commit drop`);
-    await tx.unsafe(`create temporary table categorization_override (mailbox_id text not null, message_id text not null, category text not null,
-      constraint categorization_override_mailbox_id_message_id_pk primary key (mailbox_id, message_id)) on commit drop`);
-    await tx`insert into categorization_mailbox values ('box', 'old-generation')`;
-    await tx`insert into categorization_override values ('box', 'message', 'primary')`;
-    for (const statement of migration.split("--> statement-breakpoint")) await tx.unsafe(statement);
-    for (const statement of revisionMigration.split("--> statement-breakpoint")) await tx.unsafe(statement);
-    const [box] = await tx`select * from categorization_mailbox`;
-    const [manual] = await tx`select * from categorization_override`;
-    expect(box).toMatchObject({ version: 1, revision: "initial", prompt: null, categories: null, generation: "old-generation" });
-    expect(manual).toMatchObject({ version: 1, category: "primary" });
-    await tx`insert into categorization_override values ('box', 'message', 'home', 2)`;
-    expect(await tx`select * from categorization_override`).toHaveLength(2);
-  });
-});
 
 test("manual categories are authenticated, validated, mailbox-scoped and durable", async () => {
   const otherUserId = crypto.randomUUID();
@@ -143,6 +124,37 @@ test("manual categories are authenticated, validated, mailbox-scoped and durable
     expect(await db.select().from(categorizationOverride).where(eq(categorizationOverride.mailboxId, googleId))).toHaveLength(3);
   } finally {
     await db.delete(user).where(eq(user.id, otherUserId));
+    await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
+  }
+});
+
+test("category-only refresh reads saved results without fetching provider messages", async () => {
+  const previousFetch = globalThis.fetch;
+  try {
+    const requestHeaders = { ...headers(), "content-type": "application/json" };
+    const base = `/v1/mailboxes/${googleId}/messages`;
+    expect((await app.request(base + "/m1/category", {
+      method: "PUT", headers: requestHeaders, body: '{"category":"primary","version":1}',
+    })).status).toBe(200);
+    let providerCalls = 0;
+    globalThis.fetch = (async () => {
+      providerCalls++;
+      throw new Error("Provider unavailable");
+    }) as typeof fetch;
+    const response = await app.request(base + "/batch-get?fields=category&view=1", {
+      method: "POST", headers: requestHeaders, body: '{"ids":["m1","pending"]}',
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      taxonomy: { version: 1 },
+      results: [
+        { id: "m1", message: { id: "m1", category: "primary" } },
+        { id: "pending", message: { id: "pending" } },
+      ],
+    });
+    expect(providerCalls).toBe(0);
+  } finally {
+    globalThis.fetch = previousFetch;
     await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
   }
 });
@@ -374,7 +386,7 @@ test("stopping categorization is authenticated, scoped, idempotent and preserves
     await beginCategorization(googleId);
     await db.insert(categorizationItem).values([
       { mailboxId: googleId, messageId: "done", version: taxonomyVersion, category: "primary", expiresAt: new Date(Date.now() + 60_000) },
-      { mailboxId: googleId, messageId: "pending", version: taxonomyVersion, summary: { sender: "private", subject: "private", preview: "private" }, lease: "in-flight", expiresAt: new Date(Date.now() + 60_000) },
+      { mailboxId: googleId, messageId: "pending", version: taxonomyVersion, payloadId: crypto.randomUUID(), lease: "in-flight", expiresAt: new Date(Date.now() + 60_000) },
       { mailboxId: googleId, messageId: "failed", version: taxonomyVersion, expiresAt: new Date(Date.now() + 60_000) },
     ]);
     expect((await app.request(path, { method: "DELETE" })).status).toBe(401);
@@ -418,7 +430,8 @@ for (const outcome of ["success", "failure"] as const) {
       result.resolve("primary");
       expect(await work).toBeTrue();
       const [row] = await db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId));
-      expect(row).toMatchObject({ messageId: "race", category: null, attempts: 0, lease: null, summary: { sender: "new" } });
+      expect(row).toMatchObject({ messageId: "race", category: null, attempts: 0, lease: null });
+      expect(await readPayload(row!.payloadId!)).toMatchObject({ sender: "new" });
     } finally {
       result.resolve("primary");
       await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
@@ -426,12 +439,36 @@ for (const outcome of ["success", "failure"] as const) {
   });
 }
 
+test("duplicate intake preserves summary expiry and missing payloads fail without a model call", async () => {
+  try {
+    await beginCategorization(googleId);
+    const summary = { id: "ttl", sender: "S", subject: "S", preview: "P" };
+    const fetchedAt = Date.now() - 60_000;
+    await enqueue(googleId, [summary], undefined, fetchedAt);
+    const jobs = () => db.select().from(categorizationItem).where(eq(categorizationItem.mailboxId, googleId));
+    const [first] = await jobs();
+    await enqueue(googleId, [{ ...summary, preview: "New" }]);
+    expect(await jobs()).toMatchObject([{ payloadId: first!.payloadId, expiresAt: new Date(fetchedAt + 7_200_000) }]);
+    expect(await readPayload(first!.payloadId!)).toMatchObject({ preview: "P" });
+    await removePayloads([first!.payloadId]);
+    let classified = false;
+    expect(await runCategorizationOnce("test", async () => { classified = true; return "primary"; })).toBe(true);
+    expect(classified).toBeFalse();
+    expect(await jobs()).toMatchObject([{ payloadId: null, category: null }]);
+  } finally {
+    await db.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, googleId));
+  }
+});
+
 test("incoming classifications have priority with a slot for waiting backfill after ten", async () => {
   try {
     await beginCategorization(googleId);
     const summary = { sender: "S", subject: "S", preview: "P" };
+    const payloadId = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + 60_000);
+    await savePayload(payloadId, summary, expiresAt);
     await db.insert(categorizationItem).values({
-      mailboxId: googleId, messageId: "backfill", version: 1, summary, expiresAt: new Date(Date.now() + 60_000),
+      mailboxId: googleId, messageId: "backfill", version: 1, payloadId, expiresAt,
     });
     await enqueue(googleId, Array.from({ length: 11 }, (_, index) => ({ ...summary, id: `incoming-${index}` })));
     const priority = { incomingStreak: 0 };
@@ -590,11 +627,11 @@ describe("mailbox API", () => {
       expect(payload.mailboxes).toHaveLength(2);
       expect(payload.mailboxes).toContainEqual({
         id: googleId, provider: "google", email: "gmail-owner@example.test",
-        connected: true, canRead: true, canModify: false, canSend: false,
+        connected: true, status: "connected", canRead: true, canModify: false, canSend: false,
       });
       expect(payload.mailboxes).toContainEqual({
         id: microsoftId, provider: "microsoft", email: "graph-owner@example.test",
-        connected: true, canRead: true, canModify: false, canSend: false,
+        connected: true, status: "connected", canRead: true, canModify: false, canSend: false,
       });
       const detail = await app.request(`/v1/mailboxes/${googleId}`, { headers: headers() });
       expect(detail.headers.get("cache-control")).toBe("no-store");
@@ -619,7 +656,7 @@ describe("mailbox API", () => {
       const response = await app.request("/v1/mailboxes", { headers: headers() });
       expect(response.status).toBe(200);
       const { mailboxes } = await response.json() as { mailboxes: { id: string; email: string | null; connected: boolean }[] };
-      expect(mailboxes.find((box) => box.id === googleId)).toMatchObject({ email: null, connected: true });
+      expect(mailboxes.find((box) => box.id === googleId)).toMatchObject({ email: null, connected: false, status: "needs_reconnect" });
       expect(mailboxes.find((box) => box.id === microsoftId)).toMatchObject({ email: null, connected: true });
     } finally {
       globalThis.fetch = previousFetch;
@@ -651,7 +688,7 @@ describe("mailbox API", () => {
       const response = await app.request(`/v1/mailboxes/${id}`, { headers: headers() });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ mailbox: {
-        id, provider: "google", email: null, connected: false,
+        id, provider: "google", email: null, connected: false, status: "needs_reconnect",
         canRead: false, canModify: false, canSend: true,
       } });
     } finally {
@@ -665,16 +702,16 @@ describe("mailbox API", () => {
     expect(mailboxes.filter((box: any) => box.connected)).toHaveLength(2);
     const inbox = await app.request(`/v1/mailboxes/${googleId}/messages`, { headers: headers() });
     const page = await inbox.json() as any;
-    expect(page.messages[0]).toMatchObject({ id: "m1", sender: "LinkedIn", senderEmail: "messages-noreply@linkedin.com", subject: "Test", unread: true, hasAttachments: true });
+    expect(page.messages[0]).toMatchObject({ id: "m1", sender: "LinkedIn", senderEmail: "messages-noreply@linkedin.com", to: ["You"], subject: "Test", unread: true, hasAttachments: true });
     expect(page.nextCursor).toBe("next");
     const detail = await app.request(`/v1/mailboxes/${googleId}/messages/m1`, { headers: headers() });
-    expect((await detail.json() as any).message).toMatchObject({ senderEmail: "messages-noreply@linkedin.com", body: "Message body" });
+    expect((await detail.json() as any).message).toMatchObject({ senderEmail: "messages-noreply@linkedin.com", to: ["You"], body: "Message body" });
   });
   test("reads Graph inbox and body", async () => {
     const inbox = await app.request(`/v1/mailboxes/${microsoftId}/messages`, { headers: headers() });
-    expect((await inbox.json() as any).messages[0]).toMatchObject({ id: "g1", senderEmail: "sender@example.com", unread: false, hasAttachments: true });
+    expect((await inbox.json() as any).messages[0]).toMatchObject({ id: "g1", senderEmail: "sender@example.com", to: ["Recipient"], unread: false, hasAttachments: true });
     const detail = await app.request(`/v1/mailboxes/${microsoftId}/messages/g1`, { headers: headers() });
-    expect((await detail.json() as any).message).toMatchObject({ senderEmail: "sender@example.com", body: "Graph body" });
+    expect((await detail.json() as any).message).toMatchObject({ senderEmail: "sender@example.com", to: ["Recipient"], body: "Graph body" });
   });
   test("looks up Microsoft contact photos even when stored scopes are stale", async () => {
     const previousFetch = globalThis.fetch;

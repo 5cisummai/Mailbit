@@ -22,7 +22,7 @@ export async function refreshCategoryBatches<T>(
     const token = snapshot();
     let batch: CategoryBatch;
     try {
-      batch = await request<CategoryBatch>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/batch-get${view === undefined ? "" : `?view=${view}`}`, {
+      batch = await request<CategoryBatch>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/batch-get?fields=category${view === undefined ? "" : `&view=${view}`}`, {
         method: "POST",
         body: JSON.stringify({ ids: batchIds }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
