@@ -72,6 +72,12 @@ afterAll(async () => {
 });
 const headers = () => ({ authorization: `Bearer ${sessionToken}`, origin: "http://localhost:1420" });
 
+test("compose capabilities are served before the mailbox ID route", async () => {
+  const response = await app.request("/v1/mailboxes/compose-capabilities", { headers: headers() });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ richText: true });
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => { resolve = done; });

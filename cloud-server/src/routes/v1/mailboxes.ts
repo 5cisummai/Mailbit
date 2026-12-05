@@ -51,6 +51,7 @@ mailboxes.get("/inbox-activity", async (c) => {
   }));
   return c.json({ mailboxes });
 });
+mailboxes.get("/compose-capabilities", (c) => c.json({ richText: true }));
 mailboxes.get("/:mailboxId", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   return c.json({ mailbox: await mailboxDetails(row, c.req.raw.headers) });
@@ -323,8 +324,6 @@ mailboxes.get("/:mailboxId/messages/:messageId/attachments/:attachmentId", async
     "X-Content-Type-Options": "nosniff",
   } });
 });
-
-mailboxes.get("/compose-capabilities", (c) => c.json({ richText: true }));
 
 const maxAttachmentBytes = 20 * 1024 * 1024;
 const draftLimit = bodyLimit({
