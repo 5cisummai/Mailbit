@@ -20,7 +20,9 @@
     "better-auth": "^1.7.29",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.23",
+    "html-to-text": "^10.0.1",
     "jose": "^6.2.19",
+    "js-tiktoken": "^1.0.21",
     "postgres": "^4.2.0",
     "posthog-node": "^6.6.0",
     "sanitize-html": "^2.18.2",
@@ -28,6 +30,7 @@
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
+    "@types/html-to-text": "^9.0.4",
     "@types/sanitize-html": "^2.16.2",
     "drizzle-kit": "^0.31.11",
     "oxlint": "^1.96.0",

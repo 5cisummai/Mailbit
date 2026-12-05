@@ -1,7 +1,9 @@
+import { account } from "../../db/auth-schema";
+import { semanticMailAvailable } from "../../services/semantic-mail";
 import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { userSettings } from "../../db/app-schema";
+import { mailEmbeddingJob, userSettings } from "../../db/app-schema";
 import { db } from "../../db/client";
 import { sessionMiddleware } from "../../middleware/session";
 import type { AppEnv } from "../../types/context";
@@ -93,6 +95,34 @@ settings.put("/analytics", bodyLimit({ maxSize: 128 }), async (c) => {
       ...(id ? { cloudAnalyticsId: sql`coalesce(${userSettings.cloudAnalyticsId}, ${id})` } : {}),
     } });
   return c.json({ enabled });
+});
+
+settings.get("/semantic-search", async (c) => {
+  const [row] = await db.select({ generation: userSettings.semanticSearchGeneration })
+    .from(userSettings).where(eq(userSettings.userId, c.get("session")!.user.id));
+  return c.json({ enabled: Boolean(row?.generation), available: semanticMailAvailable() });
+});
+
+settings.put("/semantic-search", bodyLimit({ maxSize: 128 }), async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || Object.keys(body).length !== 1 || typeof body.enabled !== "boolean") {
+    return c.json({ error: "Invalid semantic search preference." }, 400);
+  }
+  const enabled: boolean = body.enabled;
+  if (enabled && !semanticMailAvailable()) return c.json({ error: "Semantic search is unavailable." }, 503);
+  const userId = c.get("session")!.user.id;
+  await db.transaction(async (tx) => {
+    const generation = enabled ? crypto.randomUUID() : null;
+    await tx.insert(userSettings).values({ userId, semanticSearchGeneration: generation })
+      .onConflictDoUpdate({ target: userSettings.userId, set: {
+        semanticSearchGeneration: enabled ? sql`coalesce(${userSettings.semanticSearchGeneration}, ${generation})` : null,
+      } });
+    if (!enabled) {
+      await tx.delete(mailEmbeddingJob).where(sql`${mailEmbeddingJob.mailboxId} in
+        (select ${account.id} from ${account} where ${account.userId} = ${userId})`);
+    }
+  });
+  return c.json({ enabled, available: semanticMailAvailable() });
 });
 
 export default settings;

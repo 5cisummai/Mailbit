@@ -5,7 +5,7 @@
 export const shortcutReference = [
   {
     id: "search",
-    title: "Search mail and folders",
+    title: "Search mail",
     keys: "Command + K / Control + K",
     context: "Mailbox",
     description: "Open or close the search dialog from a mailbox page.",

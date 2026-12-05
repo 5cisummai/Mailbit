@@ -1,10 +1,11 @@
+import { embeddingInputs, enqueueMailEmbeddings } from "../src/services/semantic-mail";
 import { readPayload, removePayloads, savePayload } from "../src/services/categorization-payloads";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import app from "../src/app";
 import { db, sql as pg } from "../src/db/client";
 import { account, user } from "../src/db/auth-schema";
-import { categorizationBackfill, categorizationItem, categorizationMailbox, categorizationOverride } from "../src/db/app-schema";
+import { mailEmbeddingChunk, mailEmbeddingJob, userSettings, categorizationBackfill, categorizationItem, categorizationMailbox, categorizationOverride } from "../src/db/app-schema";
 import { beginCategorization, categoryResults, categorySnapshot, enqueue, runBackfillOnce, runCategorizationOnce, stopCategorization } from "../src/services/categorization-jobs";
 import { taxonomyVersion, type Category } from "../src/services/categorization";
 import { createImageHandler } from "../../remote-proxy/src/index";
@@ -38,6 +39,7 @@ beforeAll(async () => {
       if (url.pathname.endsWith("/messages") && !url.pathname.includes("/messages/")) {
         const label = url.searchParams.get("labelIds");
         const query = url.searchParams.get("q");
+        if (query === "old invoice") return Response.json({ messages: [{ id: "older-invoice" }] });
         const id = query === "in:archive" ? "a1" : label === "SENT" ? "s1" : label === "STARRED" ? "star1" : !label && !query ? "all1" : "m1";
         return Response.json({ messages: [{ id }], nextPageToken: label === "INBOX" ? "next" : null });
       }
@@ -58,6 +60,9 @@ beforeAll(async () => {
         const nextLink = skip < 4 ? `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$skip=${skip + 1}` : undefined;
         return Response.json({ value: [{ id: `g-filter-${skip}`, receivedDateTime: "2025-01-01T00:00:00Z", categories }], "@odata.nextLink": nextLink });
       }
+      if (allMail && url.searchParams.get("$search") === '"old invoice"') {
+        return Response.json({ value: [{ id: "older-outlook-invoice", subject: "Old invoice" }] });
+      }
       const starred = allMail && url.searchParams.get("$filter") === "flag/flagStatus eq 'flagged'";
       const id = folder === "sentitems" ? "g-sent" : folder === "archive" ? "g-archive" : starred ? "g-starred" : allMail ? "g-all" : "g1";
       const message = { id, subject: "Graph test", from: { emailAddress: { name: "Sender", address: "sender@example.com" } }, toRecipients: [{ emailAddress: { name: "Recipient", address: "recipient@example.com" } }], receivedDateTime: "2025-01-01T00:00:00Z", isRead: true, hasAttachments: true, bodyPreview: "Preview", body: { contentType: "text", content: "Graph body" }, flag: { flagStatus: starred ? "flagged" : "notFlagged" }, categories: ["Projects"] };
@@ -76,6 +81,89 @@ test("compose capabilities are served before the mailbox ID route", async () => 
   const response = await app.request("/v1/mailboxes/compose-capabilities", { headers: headers() });
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ richText: true });
+});
+
+test("mailbox search uses the provider index for Gmail and Outlook", async () => {
+  for (const [mailboxId, messageId] of [[googleId, "older-invoice"], [microsoftId, "older-outlook-invoice"]]) {
+    const response = await app.request(`/v1/mailboxes/${mailboxId}/messages/search?q=old%20invoice`, { headers: headers() });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ messages: [{ id: messageId }] });
+  }
+
+  const invalid = await app.request(`/v1/mailboxes/${googleId}/messages/search?q=a`, { headers: headers() });
+  expect(invalid.status).toBe(400);
+});
+
+test("semantic search uses a separate request and clears the index on opt-out", async () => {
+  const keys = ["MAIL_SEMANTIC_SEARCH", "AI_GATEWAY_API_KEY", "AI_EMBEDDING_MAX_MICROS"] as const;
+  const previous = keys.map((key) => process.env[key]);
+  process.env.MAIL_SEMANTIC_SEARCH = "true";
+  process.env.AI_GATEWAY_API_KEY = "fixture-only";
+  process.env.AI_EMBEDDING_MAX_MICROS = "1000";
+  const providerFetch = globalThis.fetch;
+  let embeddingCalls = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    if (!url.pathname.endsWith("/embedding-model")) return providerFetch(input, init);
+    embeddingCalls++;
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      values: ["old invoice"], dimensions: 512,
+      providerOptions: { gateway: { zeroDataRetention: true, disallowPromptTraining: true, only: ["openai"] } },
+    });
+    return Response.json({
+      embeddings: [Array(512).fill(1)], usage: { tokens: 2 },
+      providerMetadata: { gateway: { cost: "0.000001" } },
+    });
+  }) as typeof fetch;
+  const path = "/v1/settings/semantic-search";
+  const set = (enabled: boolean) => app.request(path, {
+    method: "PUT",
+    headers: { ...headers(), "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  try {
+    await enqueueMailEmbeddings(googleId, [{ id: "indexed-message" }], true);
+    expect(await db.select().from(mailEmbeddingJob).where(eq(mailEmbeddingJob.mailboxId, googleId))).toHaveLength(0);
+    expect((await set(true)).status).toBe(200);
+    await enqueueMailEmbeddings(googleId, [{ id: "indexed-message" }], true);
+    await enqueueMailEmbeddings(googleId, [{ id: "indexed-message" }], false);
+    const [job] = await db.select().from(mailEmbeddingJob).where(eq(mailEmbeddingJob.mailboxId, googleId));
+    expect(job).toMatchObject({ messageId: "indexed-message", incoming: true });
+    await db.insert(mailEmbeddingChunk).values({
+      mailboxId: googleId, messageId: job.messageId, position: 0, embedding: Array(512).fill(1),
+    });
+    const results = await app.request(`/v1/mailboxes/${googleId}/messages/search?q=old%20invoice`, { headers: headers() });
+    expect(results.status).toBe(200);
+    expect((await results.json()).messages.map(({ id }: { id: string }) => id)).toEqual(["older-invoice"]);
+    expect(embeddingCalls).toBe(0);
+    const semantic = await app.request(`/v1/mailboxes/${googleId}/messages/search?q=old%20invoice&mode=semantic`, { headers: headers() });
+    expect(semantic.status).toBe(200);
+    expect((await semantic.json()).messages.map(({ id }: { id: string }) => id)).toEqual(["indexed-message"]);
+    expect(embeddingCalls).toBe(1);
+    expect((await set(false)).status).toBe(200);
+    expect(await db.select().from(mailEmbeddingJob).where(eq(mailEmbeddingJob.mailboxId, googleId))).toHaveLength(0);
+    expect(await db.select().from(mailEmbeddingChunk).where(eq(mailEmbeddingChunk.mailboxId, googleId))).toHaveLength(0);
+    const [settings] = await db.select().from(userSettings).where(eq(userSettings.userId, userId));
+    expect(settings.semanticSearchGeneration).toBeNull();
+  } finally {
+    await set(false);
+    globalThis.fetch = providerFetch;
+    keys.forEach((key, index) => {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    });
+  }
+});
+
+test("embedding inputs retain later body content and omit quoted replies", () => {
+  const chunks = embeddingInputs({
+    subject: "Project update", sender: "Alex",
+    body: `${"Project detail ".repeat(500)}\n\nThe venue has moved.\n\nOn Tuesday Alex wrote:\n> The old venue.`,
+  });
+  expect(chunks.length).toBeGreaterThan(1);
+  expect(chunks.every((text) => text.startsWith("Subject: Project update\nFrom: Alex"))).toBe(true);
+  expect(chunks.join(" ")).toContain("The venue has moved.");
+  expect(chunks.join(" ")).not.toContain("The old venue.");
 });
 
 function deferred<T>() {

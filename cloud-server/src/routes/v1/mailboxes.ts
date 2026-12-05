@@ -1,3 +1,4 @@
+import { enqueueMailEmbeddings, semanticMailMatches } from "../../services/semantic-mail";
 import { sanitizeComposeHtml } from "../../services/compose-html";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -5,7 +6,7 @@ import { eq } from "drizzle-orm";
 import { account } from "../../db/auth-schema";
 import { db } from "../../db/client";
 import { accountReference, diagnostic, diagnosticError, errorKind } from "../../lib/diagnostics";
-import { MailError, validId, ownedMailbox, hasCapability, providerToken, inboxActivity, listAttachments, downloadAttachment, loadMessage, loadConversation, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction, type OutgoingFile } from "../../services/mail";
+import { MailError, validId, ownedMailbox, hasCapability, providerToken, inboxActivity, listAttachments, downloadAttachment, loadMessage, loadConversation, listMessages, searchMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction, type OutgoingFile } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
 import { asMailbox } from "../../services/mailbox-oauth";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
@@ -172,6 +173,7 @@ mailboxes.get("/:mailboxId/messages", async (c) => {
   const view = category ? 1 : parseCategoryView(c.req.query("view"));
   const fetchedAt = Date.now();
   const page = await listLabeledMessages(row, token, requested, cursor, folder, c.req.queries("label") ?? []);
+  if (folder === "inbox") void enqueueMailEmbeddings(row.id, page.messages, false);
   const context = { provider: row.providerId, account: accountReference(row.id), folder, view: view ?? null, messageCount: page.messages.length };
   const [snapshot] = await Promise.all([
     categorySnapshot(row.id, page.messages.map((message: Summary) => message.id), view).catch((error: unknown) => {
@@ -202,6 +204,29 @@ mailboxes.get("/:mailboxId/messages/:messageId/conversation", async (c) => {
     id, sender, subject, preview, receivedAt,
   })) });
 });
+mailboxes.get("/:mailboxId/messages/search", async (c) => {
+  const query = c.req.query("q")?.trim() ?? "";
+  if (query.length < 2 || query.length > 250 || /[\x00-\x1f\x7f]/.test(query)) {
+    throw new MailError(400, "Search terms must contain between 2 and 250 characters.");
+  }
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const token = await providerToken(row, c.req.raw.headers);
+  const mode = c.req.query("mode") ?? "keyword";
+  if (mode === "keyword") return c.json({ messages: await searchMessages(row, token, query) });
+  if (mode !== "semantic") throw new MailError(400, "Unknown search mode.");
+  const ids = await semanticMailMatches(row, query);
+  // Re-read semantic results so deleted or inaccessible mail never appears.
+  const matches = await Promise.all(ids.map(async (id) => {
+    try {
+      return await loadMessage(row, token, id);
+    } catch (error) {
+      if (error instanceof MailError && (error.status === 404 || error.status === 410)) return;
+      throw error;
+    }
+  }));
+  return c.json({ messages: matches.filter(Boolean) });
+});
+
 mailboxes.get("/:mailboxId/messages/:messageId", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   const token = await providerToken(row, c.req.raw.headers);

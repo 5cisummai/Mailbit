@@ -1,4 +1,4 @@
-import { boolean, integer, jsonb, pgTable, primaryKey, foreignKey, text, timestamp } from "drizzle-orm/pg-core";
+import { boolean, customType, index, integer, jsonb, pgTable, primaryKey, foreignKey, text, timestamp } from "drizzle-orm/pg-core";
 import { account, user } from "./auth-schema";
 import type { Category, CategoryDefinition } from "../services/categorization";
 
@@ -29,6 +29,7 @@ export const aiCharge = pgTable("ai_charge", {
 
 export const userSettings = pgTable("user_settings", {
   userId: text("user_id").references(() => user.id, { onDelete: "cascade" }).primaryKey(),
+  semanticSearchGeneration: text("semantic_search_generation"),
   cloudAnalytics: boolean("cloud_analytics"),
   cloudAnalyticsId: text("cloud_analytics_id"),
   appearance: text(),
@@ -107,3 +108,36 @@ export const categorizationItem = pgTable("categorization_item", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   lease: text(),
 }, (table) => [primaryKey({ columns: [table.mailboxId, table.messageId, table.version] })]);
+
+const halfVector = customType<{ data: number[]; driverData: string }>({
+  dataType: () => "halfvec(512)",
+  toDriver: (value) => JSON.stringify(value),
+  fromDriver: (value) => JSON.parse(value),
+});
+
+export const mailEmbeddingJob = pgTable("mail_embedding_job", {
+  mailboxId: text("mailbox_id").notNull().references(() => account.id, { onDelete: "cascade" }),
+  messageId: text("message_id").notNull(),
+  generation: text().notNull(),
+  incoming: boolean().notNull(),
+  attempts: integer().notNull().default(0),
+  finished: boolean().notNull().default(false),
+  lease: text(),
+  availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.mailboxId, table.messageId] }),
+  index("mail_embedding_job_pending_idx").on(table.finished, table.incoming, table.availableAt),
+]);
+
+export const mailEmbeddingChunk = pgTable("mail_embedding_chunk", {
+  mailboxId: text("mailbox_id").notNull(),
+  messageId: text("message_id").notNull(),
+  position: integer().notNull(),
+  embedding: halfVector().notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.mailboxId, table.messageId, table.position] }),
+  foreignKey({
+    columns: [table.mailboxId, table.messageId],
+    foreignColumns: [mailEmbeddingJob.mailboxId, mailEmbeddingJob.messageId],
+  }).onDelete("cascade"),
+]);

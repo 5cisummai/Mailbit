@@ -3,6 +3,32 @@
   import { onMount } from "svelte";
   import { getSessionToken, request } from "$lib/api";
 
+  let semantic = $state<{ enabled: boolean; available: boolean } | null>(null);
+  let semanticBusy = $state(false);
+  let semanticError = $state("");
+
+  onMount(() => {
+    if (!getSessionToken()) return;
+    void request<{ enabled: boolean; available: boolean }>("/v1/settings/semantic-search", { cache: "no-store" })
+      .then((value) => { semantic = value; })
+      .catch(() => { semanticError = "Could not load the semantic search setting."; });
+  });
+
+  async function setSemanticSearch(enabled: boolean) {
+    semanticBusy = true;
+    semanticError = "";
+    try {
+      semantic = await request<{ enabled: boolean; available: boolean }>("/v1/settings/semantic-search", {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      });
+    } catch {
+      semanticError = "Could not save the semantic search setting.";
+    } finally {
+      semanticBusy = false;
+    }
+  }
+
   let cloud = $state<{ enabled: boolean } | null>(null);
   let cloudError = $state("");
   let cloudBusy = $state(false);
@@ -66,6 +92,25 @@
   import { mailListAvatarModes, uiSettings } from "$lib/settings/ui.svelte";
 </script>
 
+<Item.Root size="sm" role="listitem" class="rounded-none">
+  <Item.Content>
+    <Item.Title><label for="privacy-semantic-search">Semantic mail search</label></Item.Title>
+    <Item.Description id="privacy-semantic-description" class="line-clamp-none">
+      Find emails by meaning. Mailbit sends cleaned email text and search queries to OpenAI through AI Gateway with zero data retention. Turning this off deletes your semantic index.
+    </Item.Description>
+    {#if semanticError}
+      <p role="status" class="text-sm text-destructive">{semanticError}</p>
+    {:else if semantic && !semantic.available}
+      <p class="text-sm text-muted-foreground">Semantic search is unavailable on this server.</p>
+    {/if}
+  </Item.Content>
+  <Item.Actions>
+    <Checkbox id="privacy-semantic-search" aria-describedby="privacy-semantic-description"
+      checked={semantic?.enabled ?? false} disabled={semanticBusy || !semantic || (!semantic.enabled && !semantic.available)}
+      onCheckedChange={(checked) => void setSemanticSearch(checked === true)} />
+  </Item.Actions>
+</Item.Root>
+<Item.Separator />
 <Item.Root size="sm" role="listitem" class="rounded-none">
   <Item.Content>
     <Item.Title id="remote-images-label">Remote images in messages</Item.Title>

@@ -1,3 +1,4 @@
+import { enqueueMailEmbeddings } from "./semantic-mail";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { categorizationMailbox as mailbox, categorizationSync as sync, categorizationView as view } from "../db/app-schema";
@@ -199,7 +200,7 @@ export async function runIncomingSyncOnce(tokenFor: typeof offlineProviderToken 
       }
       page = await outlookChanges(token, job);
     }
-    await db.transaction(async (tx) => {
+    const indexed = await db.transaction(async (tx) => {
       const [current] = await tx.select().from(mailbox).where(eq(mailbox.mailboxId, job.mailboxId)).for("update");
       if (current?.generation !== generation) return;
       const { summaries, recoveryBackfill, ...checkpoint } = page;
@@ -215,7 +216,9 @@ export async function runIncomingSyncOnce(tokenFor: typeof offlineProviderToken 
         await scheduleBackfills(tx, job.mailboxId, versions);
       }
       await queueSummaries(tx, job.mailboxId, versions, summaries, true, fetchedAt);
+      return summaries;
     });
+    if (indexed) await enqueueMailEmbeddings(job.mailboxId, indexed, true);
   } catch (error) {
     const status = error instanceof MailError ? error.status : undefined;
     const expired = (status === 404 || status === 410) && !!(job.checkpoint || job.pageCursor);

@@ -362,3 +362,22 @@ test project is configured.
 Before configuring production builds, verify the outgoing payload and PostHog
 deletion using synthetic consented accounts in a separate test project. Keep
 administrative credentials outside app builds and capture runtimes.
+
+## Semantic mail search
+
+The database needs pgvector 0.7 or later before running migrations. Local
+Compose and the integration runner use the pgvector PostgreSQL 16 image.
+Provision the extension on the deployment database before deploying the schema
+change.
+
+To make the opt-in setting available, set `MAIL_SEMANTIC_SEARCH=true` and
+configure `AI_EMBEDDING_MAX_MICROS` with the maximum expected cost of one
+embedding request, including up to 12 message chunks. The existing AI Gateway
+account must support zero-data-retention routing for OpenAI embeddings. Enable
+Semantic mail search in Privacy settings to start indexing.
+
+The worker indexes incoming messages discovered by the existing mailbox sync
+when it is enabled. It also indexes Inbox pages loaded in the app and messages
+discovered by categorization backfill. Gmail and Outlook search covers mail
+that has not been indexed. Disabling semantic search deletes the user's queued
+jobs and stored vectors.

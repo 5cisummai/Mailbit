@@ -19,6 +19,7 @@
   import * as Avatar from "$lib/components/ui/avatar";
   import { MediaQuery, SvelteSet } from "svelte/reactivity";
   import * as Command from "$lib/components/ui/command";
+  import { Input } from "$lib/components/ui/input";
   import { uiSettings } from "$lib/settings/ui.svelte";
   import { readingSettings } from "$lib/settings/reading.svelte";
   import { onMount, tick, untrack } from "svelte";
@@ -940,6 +941,8 @@
   let visibleFields = $state(Object.keys(rowFields));
   const hasFilters = $derived(mailFilter !== "all" || labelFilter.length > 0 || attachmentsOnly);
 
+  let mailSearch = $state("");
+  const searchingMail = $derived(Boolean(mailSearch.trim()));
   const entries: MessageEntry[] = $derived(messages.map((message, index) => ({ message, index })));
   const visibleEntries = $derived.by(() => {
     const result = entries.filter(({ message }) =>
@@ -1042,10 +1045,11 @@
         })),
       }))
     : []);
+  const isMailGroupOpen = (key: string) => !collapsedGroups.has(key);
   const navigationEntries = $derived(showCategorySubgroups
-    ? categoryGroups.flatMap((group) => collapsedGroups.has(group.key) ? [] :
-      group.categories.flatMap((category) => collapsedGroups.has(category.key) ? [] : category.entries))
-    : visibleGroups.flatMap((group) => collapsedGroups.has(groupKey(group.name)) ? [] : group.entries));
+    ? categoryGroups.flatMap((group) => !isMailGroupOpen(group.key) ? [] :
+      group.categories.flatMap((category) => !isMailGroupOpen(category.key) ? [] : category.entries))
+    : visibleGroups.flatMap((group) => !isMailGroupOpen(groupKey(group.name)) ? [] : group.entries));
 
   function clearFilters() {
     mailFilter = "all";
@@ -1079,6 +1083,72 @@
   }
 
   let searchOpen = $state(false);
+  let mailboxSearchResults = $state.raw<ApiMessage[]>([]);
+  let mailboxSearchPending = $state(false);
+  let mailboxSearchError = $state("");
+
+  function mergeMailboxSearch(query: string, keyword: ApiMessage[], semantic: ApiMessage[]) {
+    if (!semantic.length) return keyword;
+    const matches = new Map<string, { message: ApiMessage; score: number }>();
+    const phrase = query.toLowerCase();
+    keyword.forEach((message, index) => {
+      const exact = message.subject.toLowerCase().includes(phrase) || message.sender.toLowerCase().includes(phrase);
+      matches.set(message.id, { message, score: (exact ? 2 : 1) / (61 + index) });
+    });
+    semantic.forEach((message, index) => {
+      const previous = matches.get(message.id);
+      matches.set(message.id, { message: previous?.message ?? message, score: (previous?.score ?? 0) + 1 / (61 + index) });
+    });
+    return [...matches.values()].sort((a, b) => b.score - a.score).slice(0, 20).map(({ message }) => message);
+  }
+
+  $effect(() => {
+    const query = mailSearch.trim();
+    const mailbox = selectedMailbox;
+    mailboxSearchResults = [];
+    mailboxSearchError = "";
+    mailboxSearchPending = Boolean(mailbox) && query.length >= 2;
+    if (!mailbox || query.length < 2) return;
+
+    const controller = new AbortController();
+    let keyword: ApiMessage[] = [];
+    let semantic: ApiMessage[] = [];
+    let keywordPending = true;
+    let semanticPending = true;
+    let keywordError = "";
+
+    function publish() {
+      if (controller.signal.aborted) return;
+      mailboxSearchResults = mergeMailboxSearch(query, keyword, semantic);
+      mailboxSearchPending = !mailboxSearchResults.length && (keywordPending || semanticPending);
+      mailboxSearchError = mailboxSearchResults.length ? "" : keywordError;
+    }
+
+    async function search(mode: "keyword" | "semantic") {
+      const params = new URLSearchParams({ q: query, mode });
+      try {
+        const result = await request<{ messages: ApiMessage[] }>(
+          `/v1/mailboxes/${encodeURIComponent(mailbox!)}/messages/search?${params}`, { signal: controller.signal });
+        if (mode === "keyword") keyword = result.messages;
+        else semantic = result.messages;
+      } catch (error) {
+        if (mode === "keyword") keywordError = error instanceof Error ? error.message : "Could not search this mailbox.";
+      } finally {
+        if (mode === "keyword") keywordPending = false;
+        else semanticPending = false;
+        publish();
+      }
+    }
+
+    const keywordTimer = setTimeout(() => void search("keyword"), 300);
+    const semanticTimer = setTimeout(() => void search("semantic"), 750);
+    return () => {
+      clearTimeout(keywordTimer);
+      clearTimeout(semanticTimer);
+      controller.abort();
+    };
+  });
+
   let focusedMessage = $state<string | null>(null);
   let readerRequest = 0;
   let markReadTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1401,6 +1471,27 @@
 
   let searchOrigin: HTMLElement | null = null;
   let searchSelection: (() => void) | undefined;
+
+  const searchStatus = $derived(
+    !selectedMailbox ? "Select a mailbox to search."
+      : mailSearch.trim().length < 2 ? "Enter at least two characters to search this mailbox."
+      : mailboxSearchPending ? "Searching mailbox…"
+      : mailboxSearchError || (mailboxSearchResults.length ? "" : "No matching emails."),
+  );
+
+  function openSearchResult(message: ApiMessage) {
+    const mailbox = selectedMailbox;
+    if (!mailbox) return;
+    if (isTauri()) void invoke("record_mail_feature", { feature: "search" }).catch(() => {});
+    const open = () => {
+      const index = folder === "drafts" ? -1 : messages.findIndex((item) => item.id === message.id && mailboxOf(item) === mailbox);
+      if (index !== -1) void revealMessage(index);
+      else void openReaderWindow(mailbox, message.id, "all", categoryView)
+        .catch((error) => toast.error(error instanceof Error ? error.message : "Could not open the message."));
+    };
+    if (searchOpen) closeSearchWith(open);
+    else open();
+  }
 
   function openSearch() {
     if (searchOpen) return;
@@ -1729,16 +1820,32 @@
 
 
 {#snippet mailboxHeader()}
-  <header class="flex h-10 shrink-0 items-center gap-1 px-3 pt-2" data-tauri-drag-region>
-    <div class="flex min-w-0 flex-1 items-center gap-2 transition-[padding] duration-200 ease-in-out max-md:pl-48 {sidebarOpen ? 'pl-0' : 'pl-48'}" data-tauri-drag-region>
+  <header class="flex h-12 shrink-0 items-center gap-1 px-3 py-2" data-tauri-drag-region>
+    <div class="flex min-w-0 flex-1 items-center gap-6 transition-[padding] duration-200 ease-in-out max-md:pl-48 {sidebarOpen ? 'pl-0' : 'pl-48'}" data-tauri-drag-region>
       {#if isMailView && activeMessage && !splitView}
         <Button variant="ghost" size="sm" onclick={closeMessage}><ArrowLeft /> {folderLabel}</Button>
       {:else}
+        <div class="pointer-events-none flex min-w-0 items-center gap-2">
+          {#if isMailView}
+            {@const FolderIcon = currentFolder.icon}
+            <FolderIcon size={16} class="pointer-events-none shrink-0 text-muted-foreground" />
+          {/if}
+          <span class="pointer-events-none truncate text-sm font-medium">{selectedItem}</span>
+        </div>
         {#if isMailView}
-          {@const FolderIcon = currentFolder.icon}
-          <FolderIcon size={16} class="pointer-events-none shrink-0 text-muted-foreground" />
+          <div class="relative w-72 min-w-0">
+            <Search size={14} class="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Input type="search" maxlength={250} aria-label="Search this mailbox" placeholder="Search mail"
+              class="h-8 border-transparent bg-muted/50 pl-7 text-sm shadow-none dark:bg-muted/50"
+              bind:value={mailSearch}
+              onkeydown={(event) => {
+                if (event.key === "Escape" && mailSearch) {
+                  event.preventDefault();
+                  mailSearch = "";
+                }
+              }} />
+          </div>
         {/if}
-        <span class="pointer-events-none truncate text-sm font-medium">{selectedItem}</span>
       {/if}
     </div>
     {#if isMailView}
@@ -1990,6 +2097,24 @@
 {/snippet}
 
 {#snippet mailList()}
+  {#if searchingMail}
+    <section aria-label="Mailbox search results" class="min-h-0 min-w-0 flex-1 overflow-y-auto px-3">
+      {#if searchStatus}
+        <p role="status" class="py-6 text-center text-sm text-muted-foreground">{searchStatus}</p>
+      {:else}
+        <ul class="py-1">
+          {#each mailboxSearchResults as message (message.id)}
+            <li>
+              <button type="button" class="flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm hover:bg-muted/70 focus-visible:outline-2"
+                onclick={() => openSearchResult(message)}>
+                {@render searchResult(message)}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {:else}
   <MailList
     mailboxId={selectedMailbox}
     {visibleEntries}
@@ -1999,7 +2124,7 @@
     {showCategorySubgroups}
     {categoryGroups}
     categories={activeCategories}
-    isGroupOpen={(key) => !collapsedGroups.has(key)}
+    isGroupOpen={isMailGroupOpen}
     ongroupopenchange={setGroupOpen}
     {visibleFields}
     focusedMessageId={focusedMessage}
@@ -2024,6 +2149,7 @@
     ongroupcheckedchange={setGroupChecked}
     rowMenu={messageActions}
   />
+  {/if}
 {/snippet}
 
 {#snippet mailViewer()}
@@ -2482,40 +2608,29 @@
   </Dialog.Content>
 </Dialog.Root>
 
-<Command.Dialog bind:open={searchOpen} onCloseAutoFocus={restoreSearchFocus} title="Search Mailbit" description="Find emails or jump to a mailbox folder.">
-  <Command.Input aria-label="Search mail and folders" placeholder="Search emails, senders, labels, or folders…" />
-  <Command.List>
-    <Command.Empty>No results found.</Command.Empty>
-    <Command.Group heading="Emails">
-      {#each messages as message, index (message.id)}
-        {@const correspondent = listCorrespondent(message, folder)}
-        <Command.Item
-          value={`message-${index}`}
-          keywords={[correspondent.label, message.sender, message.subject, message.preview, ...(message.to ?? []), ...(message.label ? [message.label] : []), ...(message.attachments ?? [])]}
-          onSelect={() => {
-            if (isTauri()) void invoke("record_mail_feature", { feature: "search" }).catch(() => {});
-            closeSearchWith(() => {
-              const currentIndex = messages.findIndex(({ id }) => id === message.id);
-              if (currentIndex !== -1) void revealMessage(currentIndex);
-            });
-          }}
-        >
-          <Mail />
-          <div class="min-w-0">
-            <div class="truncate">{message.subject}</div>
-            <div class="truncate text-xs text-muted-foreground">{correspondent.label} · {message.label}</div>
-          </div>
-        </Command.Item>
-      {/each}
-    </Command.Group>
-    <Command.Group heading="Folders">
-      {#each [{ label: "Inbox", icon: Inbox }, ...primaryFolders, ...secondaryFolders] as item (item.label)}
-        <Command.Item value={item.label} onSelect={() => closeSearchWith(() => openMailboxItem(item.label))}>
-          <item.icon />
-          <span>{item.label}</span>
-        </Command.Item>
-      {/each}
-    </Command.Group>
+{#snippet searchResult(message: ApiMessage)}
+  <Mail size={16} class="shrink-0 text-muted-foreground" />
+  <span class="min-w-0 flex-1">
+    <span class="block truncate">{message.subject}</span>
+    <span class="block truncate text-xs text-muted-foreground">{message.sender} · {message.preview}</span>
+  </span>
+{/snippet}
+
+<Command.Dialog bind:open={searchOpen} onCloseAutoFocus={restoreSearchFocus} title="Search Mailbit"
+  description="Search all folders in the selected mailbox." shouldFilter={false} class="top-[12vh] sm:max-w-2xl">
+  <Command.Input bind:value={mailSearch} maxlength={250} aria-label="Search this mailbox" placeholder="Search this mailbox…" />
+  <Command.List class="min-h-44 max-h-[65vh] px-1 pb-2">
+    {#if searchStatus}
+      <p role="status" class="px-3 py-5 text-center text-sm text-muted-foreground">{searchStatus}</p>
+    {:else}
+      <Command.Group heading="Mailbox results">
+        {#each mailboxSearchResults as message (message.id)}
+          <Command.Item value={message.id} onSelect={() => openSearchResult(message)}>
+            {@render searchResult(message)}
+          </Command.Item>
+        {/each}
+      </Command.Group>
+    {/if}
   </Command.List>
 </Command.Dialog>
 

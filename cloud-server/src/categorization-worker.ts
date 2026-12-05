@@ -1,3 +1,4 @@
+import { runMailEmbeddingOnce, semanticMailAvailable } from "./services/semantic-mail";
 import { diagnostic, diagnosticError } from "./lib/diagnostics";
 import { runBackfillOnce, runCategorizationOnce } from "./services/categorization-jobs";
 import { incomingSyncEnabled, runIncomingSyncOnce } from "./services/categorization-sync";
@@ -24,6 +25,7 @@ export function startCategorizationWorker() {
     drain("backfill jobs", runBackfillOnce),
   ];
   if (incomingSyncEnabled()) tasks.push(drain("mailbox sync", runIncomingSyncOnce));
+  if (semanticMailAvailable()) tasks.push(drain("mail embeddings", runMailEmbeddingOnce));
   void Promise.all(tasks);
 }
 

@@ -1,3 +1,4 @@
+import { enqueueMailEmbeddings } from "./semantic-mail";
 import { accountReference, diagnostic, diagnosticError } from "../lib/diagnostics";
 import { captureCloudEvent } from "../lib/analytics";
 import { readPayload, removePayloads, savePayload } from "./categorization-payloads";
@@ -111,10 +112,10 @@ export async function runBackfillOnce(
     if (!provider) throw new MailError(404, "Mailbox not found.");
     const fetchedAt = Date.now();
     const page = await list(provider, await tokenFor(provider), Math.min(provider.providerId === "google" ? 4 : 50, 200 - job.discovered), job.cursor ?? undefined);
+    const found = page.messages.slice(0, 200 - job.discovered);
     const finished = await db.transaction(async (tx) => {
       const [current] = await tx.select().from(mailbox).where(eq(mailbox.mailboxId, job.mailboxId)).for("update");
       if (!current?.generation || current.generation !== generation) return;
-      const found = page.messages.slice(0, 200 - job.discovered);
       const discovered = job.discovered + found.length;
       const cursor = page.nextCursor;
       const done = discovered >= 200 || !cursor || cursor === job.cursor;
@@ -122,6 +123,7 @@ export async function runBackfillOnce(
       if (saved) await queueSummaries(tx, job.mailboxId, [job], found, false, fetchedAt);
       return Boolean(saved && done && job.version === 1);
     });
+    await enqueueMailEmbeddings(job.mailboxId, found, false);
     if (finished && generation) {
       captureCloudEvent(row.userId, { name: "categorization_setup_finished", properties: { outcome: "success" } },
         generation, new Date(fetchedAt));

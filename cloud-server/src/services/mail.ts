@@ -325,6 +325,30 @@ export async function loadConversation(row: Mailbox, token: string, messageId: s
   return uniqueRelated(messages);
 }
 
+export async function searchMessages(row: Mailbox, token: string, query: string) {
+  const limit = 20;
+  if (row.providerId === "google") {
+    const params = new URLSearchParams({ q: query, maxResults: String(limit) });
+    const page = await providerFetch(`${gmailBase}?${params}`, token);
+    const messages = await Promise.all((page.messages ?? []).slice(0, limit).map(async ({ id }: { id: string }) => {
+      try {
+        return await loadMessage(row, token, id);
+      } catch (error) {
+        if (error instanceof MailError && error.status === 404) return null;
+        throw error;
+      }
+    }));
+    return messages.filter((message): message is Message => message !== null);
+  }
+  const params = new URLSearchParams({
+    "$search": JSON.stringify(query),
+    "$top": String(limit),
+    "$select": "id,conversationId,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories",
+  });
+  const page = await providerFetch(`${graphBase}?${params}`, token);
+  return (page.value ?? []).slice(0, limit).map((message: unknown) => graphMessage(message, false)) as Message[];
+}
+
 export async function listMessages(row: Mailbox, token: string, requested: number, cursor?: string, folder: MailFolder = "inbox") {
   if (row.providerId === "google") {
     const params = new URLSearchParams({ maxResults: String(requested) });

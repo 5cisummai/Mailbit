@@ -495,7 +495,7 @@
   {:else if showCategorySubgroups}
     {#each categoryGroups as group (group.key)}
       <Collapsible.Root open={isGroupOpen(group.key)} onOpenChange={(open) => ongroupopenchange(group.key, open)} class="px-2">
-        <div class="sticky top-0 z-20 -mx-2 bg-background px-2 pt-2">
+        <div class="sticky top-0 z-20 -mx-2 bg-background px-2">
           {@render groupHeader(group)}
         </div>
         <Collapsible.Content>
@@ -507,7 +507,7 @@
     {#each visibleGroups as group (group.name)}
       {@const key = groupKey(group.name)}
       <Collapsible.Root open={isGroupOpen(key)} onOpenChange={(open) => ongroupopenchange(key, open)} class="px-2">
-        <div class="sticky top-0 z-20 -mx-2 bg-background px-2 pt-2">
+        <div class="sticky top-0 z-20 -mx-2 bg-background px-2">
           {@render groupHeader(group)}
         </div>
         <Collapsible.Content>

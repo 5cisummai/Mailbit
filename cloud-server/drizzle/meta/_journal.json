@@ -8,6 +8,13 @@
       "when": 1796448842832,
       "tag": "0000_famous_firebird",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796512289522,
+      "tag": "0001_spicy_mojo",
+      "breakpoints": true
     }
   ]
 }
