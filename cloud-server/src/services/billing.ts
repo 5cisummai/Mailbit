@@ -39,7 +39,7 @@ export async function billingStatus(userId: string) {
   const [account] = await db.select().from(billingAccount).where(eq(billingAccount.userId, userId));
   const [budget] = await db.select().from(aiBudget).where(and(eq(aiBudget.userId, userId), eq(aiBudget.month, month)));
   const plan = effectivePlan(account, now);
-  return { plan, usedMicros: budget?.usedMicros ?? 0, limitMicros: plans[plan].aiMicros, resetsAt };
+  return { plan, usedMicros: budget?.usedMicros ?? 0, limitMicros: plans[plan].aiMicros, resetsAt, canManage: !!account?.customerId };
 }
 
 /** Call after authenticating the user or resolving the owner from a trusted job. */

@@ -8,6 +8,7 @@ export const settingsSections = [
   { id: "smart-features", title: "AI features" },
   { id: "shortcuts", title: "Keyboard shortcuts" },
   { id: "account", title: "Account" },
+  { id: "billing", title: "Billing" },
   { id: "about", title: "About" },
 ] as const;
 
@@ -43,6 +44,8 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
   { id: "categorization", section: "smart-features", title: "Smart categorization", keywords: "ai classifier categories mailbox enable stop" },
   { id: "mailboxes", section: "account", title: "Mailboxes", keywords: "provider permissions access accounts" },
   { id: "session", section: "account", title: "Session", keywords: "sign out device" },
+  { id: "ai-usage", section: "billing", title: "AI usage", keywords: "allowance limit quota reset" },
+  { id: "plans", section: "billing", title: "Plans", keywords: "free plus pro upgrade subscription payment" },
   { id: "app-version", section: "about", title: "Mailbit version", keywords: "app version build release" },
   { id: "platform", section: "about", title: "Platform", keywords: "operating system os device" },
   { id: "diagnostics", section: "about", title: "Diagnostics", keywords: "copy troubleshooting support app version platform" },

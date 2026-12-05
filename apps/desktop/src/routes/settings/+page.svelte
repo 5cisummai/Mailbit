@@ -13,9 +13,10 @@
   import { desktopSidebarContentClass, desktopSidebarLabelClass, desktopSidebarRowClass, desktopSidebarWidth } from "$lib/components/ui/sidebar/desktop-sidebar";
   import { settingsSections } from "$lib/settings/search";
   import { appearanceModes, mailListAvatarModes, uiSettings } from "$lib/settings/ui.svelte";
-  import { ArrowLeft, BookOpen, Info, Keyboard, List, Monitor, Navigation, ShieldCheck, UserRound } from "@lucide/svelte";
+  import { ArrowLeft, BookOpen, CreditCard, Info, Keyboard, List, Monitor, Navigation, ShieldCheck, UserRound } from "@lucide/svelte";
   import AboutSettings from "./AboutSettings.svelte";
   import AccountsSettings from "./AccountsSettings.svelte";
+  import BillingSettings from "./BillingSettings.svelte";
   import PrimaryColorSetting from "./PrimaryColorSetting.svelte";
   import FontSetting from "./FontSetting.svelte";
   import MailLayoutSetting from "./MailLayoutSetting.svelte";
@@ -31,6 +32,7 @@
     "smart-features": Navigation,
     shortcuts: Keyboard,
     account: UserRound,
+    billing: CreditCard,
     about: Info,
   };
   const sections = settingsSections.map((item) => ({ ...item, icon: sectionIcons[item.id] }));
@@ -108,6 +110,8 @@
         <ShortcutReference />
       {:else if section.id === "about"}
         <AboutSettings />
+      {:else if section.id === "billing"}
+        <BillingSettings />
       {:else if section.id === "account"}
         <div class="flex flex-col gap-6">
           <AccountsSettings />
