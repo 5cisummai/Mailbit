@@ -6,6 +6,12 @@
   "compatibility_flags": ["fetch_redirect_error"],
   "workers_dev": true,
   "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "images.getmailbit.app",
+      "custom_domain": true
+    }
+  ],
   "observability": {
     "enabled": true,
     "traces": { "enabled": true }
