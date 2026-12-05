@@ -97,7 +97,7 @@
 	let { title = 'Today', messages = defaultMessages }: Props = $props();
 </script>
 
-<Card.Root class="overflow-hidden rounded-2xl border-border/80 p-0 shadow-sm [--card-spacing:0]">
+<Card.Root class="overflow-hidden rounded-2xl border-border/80 p-0 shadow-sm font-[system-ui,sans-serif] [&_:is(h1,h2,h3,h4,h5,h6)]:font-[system-ui,sans-serif] [--card-spacing:0]">
 	<div class="border-b border-border bg-muted px-3 py-2">
 		<p class="truncate px-1 text-sm font-medium text-foreground">{title}</p>
 	</div>

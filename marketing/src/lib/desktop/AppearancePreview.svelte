@@ -274,7 +274,7 @@
   </div>
 {/snippet}
 
-<div class={desktopWindow ? "relative flex min-h-[22rem] w-full overflow-hidden bg-background/65 text-foreground backdrop-blur-lg sm:aspect-[16/10]" : "flex aspect-[16/10] w-full overflow-hidden rounded-xl border border-border/70 bg-background text-foreground shadow-xs"} aria-label="Sample inbox preview">
+<div class="{desktopWindow ? 'relative flex min-h-[22rem] w-full overflow-hidden bg-background/65 text-foreground backdrop-blur-lg sm:aspect-[16/10]' : 'flex aspect-[16/10] w-full overflow-hidden rounded-xl border border-border/70 bg-background text-foreground shadow-xs'} font-[system-ui,sans-serif] [&_:is(h1,h2,h3,h4,h5,h6)]:font-[system-ui,sans-serif]" aria-label="Sample inbox preview">
   {#if desktopWindow && !viewDemo}
     <div class="absolute left-3 top-2 z-20 hidden items-center gap-5 md:flex">
         <div class="flex items-center gap-2" aria-hidden="true">

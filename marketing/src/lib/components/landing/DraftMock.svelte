@@ -10,7 +10,7 @@
 	};
 </script>
 
-<Card.Root class="overflow-hidden rounded-2xl border-border/80 p-0 shadow-sm [--card-spacing:0]">
+<Card.Root class="overflow-hidden rounded-2xl border-border/80 p-0 shadow-sm font-[system-ui,sans-serif] [&_:is(h1,h2,h3,h4,h5,h6)]:font-[system-ui,sans-serif] [--card-spacing:0]">
 	<Card.Header class="gap-3 border-b border-border px-4 py-3">
 		<div class="flex items-center justify-between gap-3">
 			<div class="flex min-w-0 items-center gap-2.5">
