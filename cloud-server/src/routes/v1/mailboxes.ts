@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { account } from "../../db/auth-schema";
 import { db } from "../../db/client";
 import { accountReference, diagnostic, diagnosticError, errorKind } from "../../lib/diagnostics";
-import { MailError, validId, ownedMailbox, hasCapability, providerToken, loadMessage, loadConversation, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
+import { MailError, validId, ownedMailbox, hasCapability, providerToken, inboxActivity, loadMessage, loadConversation, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
 import { asMailbox } from "../../services/mailbox-oauth";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
@@ -32,6 +32,23 @@ mailboxes.get("/", async (c) => {
     !!row && (row.separateGrant || !!row.mailboxEmail || hasCapability(row, "read") ||
       hasCapability(row, "modify") || hasCapability(row, "send")));
   return c.json({ mailboxes: await Promise.all(supported.map((row) => mailboxDetails(row, c.req.raw.headers))) });
+});
+mailboxes.get("/inbox-activity", async (c) => {
+  const since = Number(c.req.query("since"));
+  if (!Number.isSafeInteger(since) || since <= 0 || since > 8_640_000_000_000_000) {
+    throw new MailError(400, "Invalid inbox activity start time.");
+  }
+  const rows = await db.select().from(account).where(eq(account.userId, c.get("session")!.user.id));
+  const readable = rows.map(asMailbox).filter((row): row is Mailbox => !!row && hasCapability(row, "read"));
+  const mailboxes = await Promise.all(readable.map(async (row) => {
+    try {
+      const token = await providerToken(row, c.req.raw.headers);
+      return { id: row.id, activity: await inboxActivity(row, token, since) };
+    } catch {
+      return { id: row.id, activity: null };
+    }
+  }));
+  return c.json({ mailboxes });
 });
 mailboxes.get("/:mailboxId", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));

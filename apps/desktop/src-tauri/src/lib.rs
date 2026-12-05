@@ -1,7 +1,9 @@
+#[cfg(target_os = "macos")]
+mod macos;
 mod telemetry;
 
 use tauri_plugin_dialog::DialogExt;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "windows")]
 use tauri::Manager;
 #[cfg(target_os = "windows")]
 use tauri::{
@@ -87,6 +89,31 @@ fn credentials(_: &str, _: &str, _: Option<String>) -> Result<Option<String>, St
     Err("No supported credential store on this platform.".into())
 }
 
+#[tauri::command]
+fn take_mailto_links(window: tauri::WebviewWindow) -> Result<Vec<String>, String> {
+    if window.label() != "main" {
+        return Err("Open mail links in the main window.".into());
+    }
+    #[cfg(target_os = "macos")]
+    return macos::take_mailto_links(&window);
+    #[cfg(not(target_os = "macos"))]
+    Ok(Vec::new())
+}
+
+#[tauri::command]
+fn update_inbox_indicator(window: tauri::WebviewWindow, unread: Option<u64>, new_mail: u32) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the main window can update the inbox indicator.".into());
+    }
+    #[cfg(target_os = "macos")]
+    return macos::update_inbox_indicator(&window, unread, new_mail);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (unread, new_mail);
+        Ok(())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -94,7 +121,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(telemetry::Telemetry::default())
-        .invoke_handler(tauri::generate_handler![system_fonts, session_credentials, save_account_export, telemetry::analytics_preference, telemetry::set_analytics_preference, telemetry::record_desktop_active, telemetry::record_mail_feature, telemetry::record_mailbox_connection, telemetry::record_first_inbox_load]);
+        .invoke_handler(tauri::generate_handler![system_fonts, session_credentials, save_account_export, take_mailto_links, update_inbox_indicator, telemetry::analytics_preference, telemetry::set_analytics_preference, telemetry::record_desktop_active, telemetry::record_mail_feature, telemetry::record_mailbox_connection, telemetry::record_first_inbox_load]);
 
     #[cfg(target_os = "windows")]
     let builder = builder
@@ -132,24 +159,11 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
     #[cfg(target_os = "macos")]
-    let builder = builder.on_window_event(|window, event| {
-        if window.label() == "main" {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.hide().is_ok() {
-                    api.prevent_close();
-                }
-            }
-        }
-    });
+    let builder = macos::configure(builder);
 
     let app = builder.build(tauri::generate_context!()).expect("failed to start Mailbit");
     app.run(|_app, _event| {
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
-            if let Some(window) = _app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }
+        macos::on_event(_app, _event);
     });
 }

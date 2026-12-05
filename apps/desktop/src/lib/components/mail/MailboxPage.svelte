@@ -25,6 +25,8 @@
   import ComposeView, { flushDraftSaves } from "./ComposeView.svelte";
   import { desktopUpdates, downloadDesktopUpdate, restartToUpdate } from "$lib/desktop-updates.svelte";
   import AiFilterDialog from "./AiFilterDialog.svelte";
+  import { setInboxBadge } from "$lib/inbox-activity";
+  import { composeRequests } from "$lib/compose-requests.svelte";
   import { buildForwardDraft, buildReplyDraft } from "./compose";
   import { htmlToText } from "./html-to-text";
   import { createCategoryCorrections, type MessageCategory } from "./category-corrections";
@@ -49,6 +51,7 @@
   import { desktopSidebarContentClass, desktopSidebarLabelClass, desktopSidebarRowClass, desktopSidebarWidth } from "$lib/components/ui/sidebar/desktop-sidebar";
   import { Inbox, Send, FileText, Archive, Search, Mail, SquarePen, Star, Trash2, Navigation, Wand2, Clock, CircleAlert, Settings, ChevronLeft, ChevronRight, ChevronsUpDown, LogOut, ListFilter, Ellipsis, SlidersHorizontal, MailOpen, List, Layers, Mails, ArrowDownWideNarrow, ArrowUpNarrowWide, UserRound, Type, RotateCcw, RefreshCw, Columns2, PanelTop, Paperclip, ArrowLeft, ArrowUp, ArrowDown, Keyboard } from "@lucide/svelte";
 
+  const refreshInBackground = isTauri() && /Macintosh/i.test(navigator.userAgent);
   let { folder: routeFolder }: { folder: MailFolderId } = $props();
   const revealInbox = consumeInboxReveal();
   let shortcut = $state<MailLabel | null>(null);
@@ -497,7 +500,7 @@
     } finally {
       loadingMore = false;
       loading = false;
-      if (mounted && refreshPending && document.visibilityState === "visible") {
+      if (mounted && refreshPending && (document.visibilityState === "visible" || (refreshInBackground && folder === "inbox"))) {
         refreshPending = false;
         void loadMessages();
       }
@@ -628,7 +631,7 @@
     } finally {
       loadingMore = false;
       loading = false;
-      if (mounted && refreshPending && document.visibilityState === "visible") {
+      if (mounted && refreshPending && (document.visibilityState === "visible" || (refreshInBackground && folder === "inbox"))) {
         refreshPending = false;
         void loadMessages();
       }
@@ -648,15 +651,21 @@
       void goto("/");
     }
     window.addEventListener("mailbit-session-change", sessionChanged);
-    function refreshWhenVisible() {
-      if (document.visibilityState !== "visible" || !selectedMailbox) return;
+    function refreshMailbox() {
+      if (!selectedMailbox) return;
       if (loading) refreshPending = true;
       else {
         refreshPending = false;
         void loadMessages();
       }
     }
-    const timer = window.setInterval(refreshWhenVisible, 60_000);
+    function refreshWhenVisible() {
+      if (document.visibilityState === "visible") refreshMailbox();
+    }
+    const timer = window.setInterval(() => {
+      if (refreshInBackground && folder === "inbox") refreshMailbox();
+      else refreshWhenVisible();
+    }, 60_000);
     document.addEventListener("visibilitychange", refreshWhenVisible);
     function refreshDrafts(event: Event) {
       if (folder === "drafts" && mailboxInScope((event as CustomEvent<string>).detail)) refreshWhenVisible();
@@ -671,10 +680,6 @@
       overlayItem = "Compose";
     }
     window.addEventListener("mailbit-restore-send", restoreSend);
-    function composeFromMenu() {
-      openMailboxItem("Compose");
-    }
-    window.addEventListener("mailbit-menu-new-message", composeFromMenu);
 
     void (async () => {
       if (!hasSession()) { await goto("/"); return; }
@@ -727,7 +732,6 @@
       window.removeEventListener("mailbit-drafts-changed", refreshDrafts);
       window.removeEventListener("mailbit-message-sent", refreshSent);
       window.removeEventListener("mailbit-restore-send", restoreSend);
-      window.removeEventListener("mailbit-menu-new-message", composeFromMenu);
     };
   });
 
@@ -926,6 +930,9 @@
     attachmentsOnly = false;
   }
   const unreadCount = $derived(messages.filter((message) => message.unread).length);
+  $effect(() => {
+    if (refreshInBackground && folder === "inbox") setInboxBadge(unreadCount);
+  });
   const checkedMessages = new SvelteSet<string>();
   const checkedRows = $derived(messages.filter((message) => checkedMessages.has(message.id)));
   let selectionAnchor: string | undefined;
@@ -1452,6 +1459,15 @@
     };
     overlayItem = "Compose";
   }
+
+  $effect(() => {
+    if (!selectedMailbox || !composeSenders.length || !composeRequests.pending.length) return;
+    if (overlayItem === "Compose" && composeRequests.pending[0] !== null) return;
+    untrack(() => {
+      const draft = composeRequests.pending.shift();
+      openCompose(draft ?? undefined);
+    });
+  });
 
   function openReply() {
     const message = activeMessage;

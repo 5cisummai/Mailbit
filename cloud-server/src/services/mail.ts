@@ -183,6 +183,23 @@ export async function providerFetch(url: string, token: string, method = "GET", 
 }
 const gmailBase = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const graphBase = "https://graph.microsoft.com/v1.0/me/messages";
+export async function inboxActivity(row: Mailbox, token: string, since: number) {
+  const google = row.providerId === "google";
+  const graphInbox = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox";
+  const params = google
+    ? new URLSearchParams({ labelIds: "INBOX", q: `is:unread after:${Math.floor(since / 1000)}`, maxResults: "50", fields: "messages(id)" })
+    : new URLSearchParams({
+        "$filter": `receivedDateTime ge ${new Date(since).toISOString()} and isRead eq false`,
+        "$orderby": "receivedDateTime desc",
+        "$select": "id",
+        "$top": "50",
+      });
+  const recent = await providerFetch(`${google ? gmailBase : graphInbox + "/messages"}?${params}`, token);
+  // Gmail can return 204 when the field mask excludes every field in an empty page.
+  const messages: { id: string }[] = (google ? recent?.messages : recent?.value) ?? [];
+  return { ids: messages.map(({ id }) => id) };
+}
+
 function decode(value: string) { try { return Buffer.from(value, "base64url").toString("utf8"); } catch { return ""; } }
 const gmailSystemLabels = new Set([
   "INBOX", "SENT", "DRAFT", "SPAM", "TRASH", "UNREAD", "STARRED", "IMPORTANT", "CHAT",
