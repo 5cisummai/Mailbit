@@ -19,16 +19,17 @@ Bun + Hono + PostgreSQL + Drizzle Kit + Better Auth server.
 
    Set `DATABASE_URL` and replace `BETTER_AUTH_SECRET` with a long random value.
 
-3. Start PostgreSQL, push the schema, and run the dev server.
+3. Start PostgreSQL, apply migrations, and run the dev server.
 
    ```bash
    bun run dev:setup
    ```
 
-The `dev:setup` script starts the local Postgres container, runs `db:push`, then starts
-the server. After editing the Drizzle schema, rerun `bun run db:push` from
-`cloud-server` against your local database. Review any data-loss prompt before
-accepting it.
+The `dev:setup` script starts the local Postgres container, runs `db:migrate`, then starts
+the server. After editing the Drizzle schema, run `bun run db:generate` from
+`cloud-server`, review the SQL under `drizzle/`, commit it, then `bun run db:migrate`.
+Production applies the same checked-in migrations on Railway pre-deploy over the private
+`DATABASE_URL` (not from GitHub Actions).
 
 To run only the server after the database is already ready:
 
@@ -115,8 +116,8 @@ Run the database-backed server suite with:
 bun run test:integration
 ```
 
-This starts a disposable PostgreSQL container, pushes the current
-schema, runs the suite, and removes the container on exit.
+This starts a disposable PostgreSQL container, applies checked-in
+migrations, runs the suite, and removes the container on exit.
 Docker and installed Bun dependencies are required. Tests use a fixed
 `mailbit_test` database name inside that disposable container. A Bun test
 preload refuses execution without the integration runner marker and that exact
@@ -140,7 +141,7 @@ reset at midnight UTC on the first of each month, and do not roll over.
 Upgrades increase the current month's allowance without resetting usage.
 Subscriptions renew separately on the Stripe billing date.
 
-1. Push the local schema. In Stripe test mode, create recurring monthly USD Prices
+1. Apply migrations (`bun run db:migrate`). In Stripe test mode, create recurring monthly USD Prices
    for Plus ($10) and Pro ($30), enable the Customer Portal, and set
    `STRIPE_SECRET_KEY`, `STRIPE_PLUS_PRICE_ID`, `STRIPE_PRO_PRICE_ID`, and
    `BILLING_RETURN_URL` (a fixed HTTPS page).
@@ -170,7 +171,7 @@ over-bound charges before raising quota or switching models.
 
 #### Categorization
 
-Push the local schema before starting the API. Use an AI Gateway project
+Apply migrations before starting the API. Use an AI Gateway project
 with Gateway-managed provider credentials (no BYOK). Run
 `bun src/probe-categorization.ts` to compare Jev and d1.2 and test the proposal
 model on synthetic emails.

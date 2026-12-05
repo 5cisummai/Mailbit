@@ -6,7 +6,8 @@
 - Desktop authentication requires the operating system's credential store. Never fall back to webview storage, files, or an in-memory-only session. Activate a new session only after secure storage succeeds. An existing token in legacy storage may be read for migration only, and can be used to authenticate requests only after migration succeeds.
 
 
-## Local database
+## Database
 
-- Keep the Drizzle TypeScript schema as the source of truth. After changing it, run `bun run db:push` from `cloud-server` against the local development database. Review any data-loss prompt before accepting it.
-- Use schema push for local setup and disposable integration databases. Skip generating or checking in SQL migrations and snapshots while Mailbit is local-only.
+- Keep the Drizzle TypeScript schema under `cloud-server/src/db/` as the source of truth.
+- After changing it, run `bun run db:generate` from `cloud-server`, review the SQL under `cloud-server/drizzle/`, and commit the migration with the schema change.
+- Apply migrations with `bun run db:migrate` (local Postgres, disposable integration databases, and Railway pre-deploy). Do not rely on `db:push` for shared or production databases.

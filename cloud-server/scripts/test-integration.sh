@@ -48,5 +48,5 @@ if [[ "$ready" != 1 ]]; then
   exit 1
 fi
 
-bun --no-env-file run db:push
+bun --no-env-file run db:migrate
 bun --no-env-file test "$@"
