@@ -12,7 +12,13 @@
 		@apply bg-background font-sans text-foreground;
 	}
 	html {
-		@apply font-sans;
+		@apply scroll-smooth font-sans;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		html {
+			scroll-behavior: auto;
+		}
 	}
 
 	h1,
@@ -158,7 +164,7 @@
 
 @theme inline {
 
-	--font-sans: "Inter", system-ui, sans-serif;
+	--font-sans: "Schibsted Grotesk", system-ui, sans-serif;
 
 	--font-serif: "Libre Baskerville", Georgia, serif;
 

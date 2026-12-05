@@ -2,7 +2,7 @@
 	import { Infinity, Keyboard, Mail, Sparkles } from '@lucide/svelte';
 </script>
 
-<section id="pricing" aria-labelledby="pricing-title" class="scroll-mt-16 border-y border-border bg-muted/35 px-5 py-16 sm:px-8 md:py-24">
+<section id="pricing" aria-labelledby="pricing-title" class="scroll-mt-16 border-b border-border px-5 py-16 sm:px-8 md:py-24">
 	<h2 id="pricing-title" class="text-center text-2xl leading-snug tracking-tight text-foreground sm:text-3xl">
 		Free during beta
 	</h2>

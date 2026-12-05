@@ -4,6 +4,7 @@
 	import EmailSection from '#lib/components/landing/EmailSection.svelte';
 	import FinalCta from '#lib/components/landing/FinalCta.svelte';
 	import PricingSection from '#lib/components/landing/PricingSection.svelte';
+	import SecuritySection from '#lib/components/landing/SecuritySection.svelte';
 	import SiteFooter from '#lib/components/landing/SiteFooter.svelte';
 	import SiteHeader from '#lib/components/landing/SiteHeader.svelte';
 	import ViewsSection from '#lib/components/landing/ViewsSection.svelte';
@@ -24,6 +25,7 @@
 	<EmailSection />
 	<ViewsSection />
 	<CodeModeSection />
+	<SecuritySection />
 	<PricingSection />
 	<FinalCta />
 </main>

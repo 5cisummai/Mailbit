@@ -1,57 +1,62 @@
 <script lang="ts">
-	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
-	import Globe from '@lucide/svelte/icons/globe';
+	import ChartNoAxesColumn from '@lucide/svelte/icons/chart-no-axes-column';
 	import Lock from '@lucide/svelte/icons/lock';
-	import ShieldCheck from '@lucide/svelte/icons/shield-check';
-	import Sparkles from '@lucide/svelte/icons/sparkles';
-	import { Button } from '#lib/components/ui/button';
+	import TimerOff from '@lucide/svelte/icons/timer-off';
 
-	const badges = [
-		{ title: 'SOC 2 Type II', href: '#trust', icon: ShieldCheck },
-		{ title: 'ISO 27001', href: '#trust', icon: Globe },
-		{ title: 'GDPR', href: '#trust', icon: Sparkles },
-		{ title: 'Encryption', href: '#security', icon: Lock }
+	const cards = [
+		{
+			title: 'Zero data retention',
+			description: 'AI requests go through Vercel AI Gateway with ZDR enforced.',
+			icon: TimerOff
+		},
+		{
+			title: 'No analytics by default',
+			description: 'Product analytics stay off until you turn them on.',
+			icon: ChartNoAxesColumn
+		},
+		{
+			title: 'OS credential store',
+			description: 'Desktop sessions stay in your system’s secure storage.',
+			icon: Lock
+		}
 	] as const;
 </script>
 
-<section id="security" class="grid border-b border-border lg:grid-cols-2">
-	<div class="flex flex-col justify-center gap-5 border-border px-6 py-12 sm:px-10 sm:py-16 lg:border-r lg:px-12">
-		<h2 class="max-w-md text-2xl leading-snug tracking-tight text-foreground sm:text-3xl">
-			Mailbit is private and secure.
-		</h2>
-		<p class="max-w-md text-base leading-relaxed text-muted-foreground">
-			Mailbit is designed to handle the context of your work with care, with security and privacy
-			at its foundation.
-		</p>
-		<div class="flex flex-wrap gap-2 pt-1">
-			<Button
-				href="#security"
-				class="rounded-full bg-foreground px-5 text-background hover:bg-foreground/90 hover:text-background"
-			>
-				Learn more
-			</Button>
-			<Button href="#trust" variant="secondary" class="rounded-full px-5">Trust Center</Button>
-		</div>
-	</div>
-
-	<div class="grid sm:grid-cols-2">
-		{#each badges as badge, index (badge.title)}
-			{@const Icon = badge.icon}
-			<a
-				href={badge.href}
-				class="group flex min-h-36 flex-col justify-between border-border p-6 transition-colors hover:bg-muted/40
-				{index % 2 === 0 ? 'sm:border-r' : ''}
-				{index < 2 ? 'border-b' : ''}"
-			>
-				<div class="flex items-start justify-between gap-3">
-					<Icon class="size-6 text-foreground" aria-hidden="true" />
-					<ArrowUpRight
-						class="size-4 text-muted-foreground transition-colors group-hover:text-foreground"
-						aria-hidden="true"
-					/>
-				</div>
-				<p class="text-base font-medium text-foreground">{badge.title}</p>
-			</a>
+<section
+	id="security"
+	aria-labelledby="security-title"
+	class="scroll-mt-16 border-b border-border px-5 py-16 text-center sm:px-8 md:py-24"
+>
+	<h2
+		id="security-title"
+		class="text-2xl leading-snug tracking-tight text-foreground sm:text-3xl"
+	>
+		Private by design
+	</h2>
+	<ul
+		role="list"
+		class="mx-auto mt-10 grid max-w-4xl gap-4 text-left sm:grid-cols-3"
+	>
+		{#each cards as card (card.title)}
+			{@const Icon = card.icon}
+			<li class="rounded-xl border border-border bg-muted/40 p-5 sm:p-6">
+				<Icon class="size-4 text-foreground" aria-hidden="true" />
+				<h3 class="mt-4 text-sm font-medium tracking-tight text-foreground sm:text-base">
+					{card.title}
+				</h3>
+				<p class="mt-2 text-sm leading-relaxed text-muted-foreground">
+					{card.description}
+				</p>
+			</li>
 		{/each}
-	</div>
+	</ul>
+
+	<p class="mt-10 text-sm text-muted-foreground">
+		<a
+			href="/privacy"
+			class="font-medium text-foreground underline-offset-4 transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+		>
+			Read the privacy policy
+		</a>
+	</p>
 </section>
