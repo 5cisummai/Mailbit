@@ -1,13 +1,8 @@
 export const downloadOptions = [
 	{
-		id: 'macos-arm64',
-		label: 'macOS Apple Silicon',
-		href: '#download/macos-apple-silicon'
-	},
-	{
-		id: 'macos-x64',
-		label: 'macOS Intel',
-		href: '#download/macos-intel'
+		id: 'macos-universal',
+		label: 'macOS Universal',
+		href: '#download/macos-universal'
 	},
 	{
 		id: 'windows-x64',
@@ -32,7 +27,7 @@ export function detectDefaultDownload(): DownloadOption {
 	const isMac = platform.includes('mac') || ua.includes('mac os');
 	const isArm = /arm|aarch64/.test(ua) || /arm|aarch64/.test(platform);
 
-	if (isWindows) return isArm ? downloadOptions[3] : downloadOptions[2];
+	if (isWindows) return isArm ? downloadOptions[2] : downloadOptions[1];
 	if (isMac) return downloadOptions[0];
 	return downloadOptions[0];
 }
