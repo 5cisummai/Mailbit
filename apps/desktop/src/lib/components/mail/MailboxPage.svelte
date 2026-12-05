@@ -201,6 +201,7 @@
       activateMailbox(visibleMailboxes[0].id);
     }
     shortcut = label;
+    if (!label) restoreCategoryView();
     resetMessageQuery();
   }
 
@@ -242,6 +243,7 @@
     }
     if (ids.includes(selectedMailbox)) {
       shortcut = null;
+      restoreCategoryView();
       resetMessageQuery();
     } else switchMailbox(ids[0]);
     sessionStorage.setItem(`mailbit.selectedMailbox.${user.id}`, showAllMailboxes ? allMailboxOption : ids[0]);
@@ -323,7 +325,11 @@
       if (mounted && selectedMailbox === mailboxId && requestId === viewsRequest) {
         categoryViews = result.views;
         viewsError = "";
-        if (categoryView !== 1 && !result.views.some((view) => view.version === categoryView)) selectCategoryView(1);
+        if (!shortcut && !showCombinedList) {
+          const previous = categoryView;
+          restoreCategoryView();
+          if (categoryView !== previous) resetMessageQuery();
+        }
       }
     } catch {
       if (mounted && selectedMailbox === mailboxId && requestId === viewsRequest) viewsError = "Could not load views.";
@@ -358,7 +364,29 @@
     void tick().then(() => document.getElementById("category-views")?.focus());
   }
 
+  function restoreCategoryView() {
+    if (!user || !selectedMailbox || shortcut || showCombinedList || !categoryViews.length) return;
+    let saved = NaN;
+    try {
+      saved = Number(localStorage.getItem(`mailbit:category-view:${user.id}:${selectedMailbox}`));
+    } catch { /* Use the default when preferences are unavailable. */ }
+    const version = saved === 1 || categoryViews.some((view) => view.version === saved)
+      ? saved
+      : categoryViews.find((view) => view.name?.trim().toLowerCase() === "action")?.version ?? 1;
+    if (version === categoryView) return;
+    categoryView = version;
+    labelFilter = [];
+    categorySnapshot = initialCategorySnapshot();
+    taxonomyError = "";
+    categoryRefreshError = "";
+  }
+
   function selectCategoryView(version: number) {
+    if (user && selectedMailbox && !shortcut && !showCombinedList) {
+      try {
+        localStorage.setItem(`mailbit:category-view:${user.id}:${selectedMailbox}`, String(version));
+      } catch { /* Keep the selection for this visit. */ }
+    }
     if (version === categoryView) return;
     categoryView = version;
     labelFilter = [];
@@ -785,7 +813,8 @@
           } catch { /* Use all available sidebar labels. */ }
           void loadSidebarLabels();
           loadLabelPreferences(connected.id);
-          void loadCategoryViews();
+          if (showCombinedList) void loadCategoryViews();
+          else await loadCategoryViews();
           await Promise.all([loadMessages(), loadLabels(connected.id)]);
         }
         else mailboxState = mailboxes.length ? "reconnect" : "connect";
