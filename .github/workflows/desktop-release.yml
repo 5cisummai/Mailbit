@@ -30,7 +30,23 @@ jobs:
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
           VITE_API_URL: ${{ vars.VITE_API_URL }}
-        run: bun scripts/configure-release.ts
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!name-}" ]]; then
+              echo "::error::Set $name in the source repository's Actions settings."
+              missing=1
+            fi
+          done
+          (( missing == 0 ))
+          bun scripts/configure-release.ts
       - name: Open draft release
         id: release
         env:
@@ -102,11 +118,18 @@ jobs:
           echo "owner=${MAILBIT_RELEASE_REPO%%/*}" >> "$GITHUB_OUTPUT"
           echo "repo=${MAILBIT_RELEASE_REPO#*/}" >> "$GITHUB_OUTPUT"
       - name: Build and upload signed assets
+        id: bundle
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
         with:
           projectPath: apps/desktop
           tauriScript: bun tauri
@@ -115,6 +138,41 @@ jobs:
           updaterJsonPreferNsis: true
           owner: ${{ steps.release-repo.outputs.owner }}
           repo: ${{ steps.release-repo.outputs.repo }}
+      - name: Verify the macOS app and notarize the disk image
+        if: runner.os == 'macOS'
+        env:
+          GH_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
+          ARTIFACT_PATHS: ${{ steps.bundle.outputs.artifactPaths }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg=$(jq -er '[.[] | select(endswith(".dmg"))] | if length == 1 then .[0] else error("Expected one macOS DMG") end' <<< "$ARTIFACT_PATHS")
+          codesign --verify --strict "$dmg"
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg"
+          trap 'hdiutil detach "$mount_dir"; rmdir "$mount_dir"' EXIT
+          app="$mount_dir/Mailbit.app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute --verbose "$app"
+          hdiutil detach "$mount_dir"
+          trap - EXIT
+          rmdir "$mount_dir"
+
+          if ! xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json > notarization.json ||
+             ! jq -e '.status == "Accepted"' notarization.json; then
+            cat notarization.json
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose "$dmg"
+          gh release upload "$GITHUB_REF_NAME" "$dmg" --repo "$MAILBIT_RELEASE_REPO" --clobber
 
   verify:
     needs: [draft, build]
