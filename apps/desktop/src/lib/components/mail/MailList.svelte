@@ -282,7 +282,7 @@
           comfortable ? "items-start gap-2.5 py-2.5" :
             expandedAttachments ? "items-start gap-2 py-2" : "items-center gap-2",
           uiSettings.mailListDensity === "compact" ? "min-h-8" :
-            comfortable ? (expandedAttachments ? (showSnippet ? "min-h-[116px]" : "min-h-[124px]") : "min-h-14") :
+            comfortable ? (expandedAttachments ? "min-h-[84px]" : "min-h-14") :
             expandedAttachments ? "min-h-20" : "min-h-10",
           { "bg-muted": isChecked(message.id) || focusedMessageId === message.id },
         ]}>

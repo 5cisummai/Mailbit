@@ -1,3 +1,4 @@
+import { sanitizeComposeHtml } from "../../services/compose-html";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { eq } from "drizzle-orm";
@@ -323,6 +324,8 @@ mailboxes.get("/:mailboxId/messages/:messageId/attachments/:attachmentId", async
   } });
 });
 
+mailboxes.get("/compose-capabilities", (c) => c.json({ richText: true }));
+
 const maxAttachmentBytes = 20 * 1024 * 1024;
 const draftLimit = bodyLimit({
   maxSize: maxAttachmentBytes + 650_000,
@@ -369,7 +372,7 @@ mailboxes.post("/:mailboxId/messages/send", draftLimit, async (c) => {
 });
 
 function parseDraftContent(input: unknown, allowEmpty = false) {
-  const { to, subject, body } = (input ?? {}) as Record<string, unknown>;
+  const { to, subject, body, html } = (input ?? {}) as Record<string, unknown>;
   const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
   if (!Array.isArray(to) || (!allowEmpty && to.length < 1) || to.length > 25 ||
     to.some((address) => typeof address !== "string" || address.length > 254 || /\s/.test(address) || !email.test(address)) ||
@@ -377,12 +380,19 @@ function parseDraftContent(input: unknown, allowEmpty = false) {
     typeof body !== "string" || body.length > 100_000) {
     throw new MailError(400, "Provide valid recipients, subject, and plain text body.");
   }
-  return { to: to as string[], subject, body };
+  if (html !== undefined && (typeof html !== "string" || html.length > 200_000)) {
+    throw new MailError(400, "The formatted message is too large or invalid.");
+  }
+  return { to: to as string[], subject, body, html: typeof html === "string" ? sanitizeComposeHtml(html) : undefined };
 }
 
 mailboxes.get("/:mailboxId/drafts/:id", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
-  return c.json(await loadDraft(row, await providerToken(row, c.req.raw.headers), c.req.param("id")));
+  const draft = await loadDraft(row, await providerToken(row, c.req.raw.headers), c.req.param("id"));
+  if (draft.html && c.req.query("richText") !== "true") {
+    return c.json({ ...draft, html: undefined, editable: false });
+  }
+  return c.json(draft);
 });
 mailboxes.post("/:mailboxId/drafts", draftLimit, async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));

@@ -1,5 +1,5 @@
 <script module lang="ts">
-  type DraftFields = { to: string; subject: string; body: string };
+  type DraftFields = { to: string; subject: string; body: string; html?: string };
   type StoredFile = { id: string; name: string; size: number; kind: string };
   type DraftSession = { id?: string; fields?: DraftFields; pending?: Promise<void>; error?: string; dirty?: boolean; editable?: boolean; files?: File[]; retained?: StoredFile[]; attachmentsChanged?: boolean };
   const sessions = new Map<string, DraftSession>();
@@ -25,9 +25,11 @@
 <script lang="ts">
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { onMount, tick } from "svelte";
-  import { Paperclip, Send, X } from "@lucide/svelte";
+  import RichComposeBody from "./RichComposeBody.svelte";
+  import { Link, List, ListOrdered, Paperclip, Quote, Send, X } from "@lucide/svelte";
   import { attachmentsPath, fetchAttachment, messageAttachments } from "$lib/mail-attachments";
   import { getSessionToken, request } from "$lib/api";
+  import * as Card from "$lib/components/ui/card";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import * as Select from "$lib/components/ui/select";
@@ -46,6 +48,7 @@
     initialTo = "",
     initialSubject = "",
     initialBody = "",
+    initialHtml,
     draftId,
     forwardMessageId,
     slot = "compose",
@@ -62,6 +65,7 @@
     initialTo?: string;
     initialSubject?: string;
     initialBody?: string;
+    initialHtml?: string;
     draftId?: string;
     forwardMessageId?: string;
     slot?: string;
@@ -78,6 +82,10 @@
   let subject = $state(initialSubject);
   // svelte-ignore state_referenced_locally
   let body = $state(initialBody);
+  // svelte-ignore state_referenced_locally
+  let html = $state(initialHtml);
+  let richText = $state(false);
+  let richBody: RichComposeBody | undefined = $state();
   let error = $state("");
   let files = $state.raw<File[]>([]);
   let retained = $state.raw<StoredFile[]>([]);
@@ -135,6 +143,27 @@
     return { reply: match[1], intro: match[2], text: match[3].replace(/\n$/, "").split("\n").map((line) => line.replace(/^> ?/, "")).join("\n") };
   });
 
+  function insertBodyText(kind: "bullet" | "numbered" | "quote" | "link") {
+    if (!bodyInput) return;
+    const input = bodyInput;
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    const selected = input.value.slice(start, end);
+    if (kind === "link") {
+      const text = selected ? `${selected} (https://)` : "https://";
+      input.setRangeText(text, start, end, "end");
+      const urlStart = start + (selected ? selected.length + 2 : 0);
+      input.setSelectionRange(urlStart, urlStart + "https://".length);
+    } else {
+      const lineStart = input.value.lastIndexOf("\n", start - 1) + 1;
+      const lines = input.value.slice(lineStart, end).split("\n");
+      const text = lines.map((line, index) => `${kind === "bullet" ? "• " : kind === "quote" ? "> " : `${index + 1}. `}${line}`).join("\n");
+      input.setRangeText(text, lineStart, end, "end");
+    }
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  }
+
   function updateReplyQuote(reply: string, intro: string, text: string) {
     const separator = reply.endsWith("\n") ? "" : "\n";
     body = `${reply}${separator}${intro}\n${text.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")}`;
@@ -162,13 +191,13 @@
         if (!mounted) return;
         sessions.set(key, session);
         if (session.id && !session.dirty) {
-          const draft = await request<DraftFields & { editable: boolean; attachments?: StoredFile[] }>(draftPath(session.id));
+          const draft = await request<DraftFields & { editable: boolean; attachments?: StoredFile[] }>(draftPath(session.id) + "?richText=true");
           if (!mounted) return;
           session.editable = draft.editable;
           session.retained = draft.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
           session.files = [];
           session.attachmentsChanged = false;
-          session.fields = { to: draft.to, subject: draft.subject, body: draft.body };
+          session.fields = { to: draft.to, subject: draft.subject, body: draft.body, html: draft.html };
         }
         editable = session.editable ?? true;
         files = session.files ?? [];
@@ -193,13 +222,19 @@
           if (!mounted) return;
           if (forwarded.length) updateAttachments(forwarded, []);
         }
-        if (session.fields) ({ to, subject, body } = session.fields);
-        original = { to, subject, body };
+        if (session.fields) ({ to, subject, body, html } = session.fields);
+        richText = await request<{ richText?: boolean }>("/v1/mailboxes/compose-capabilities", {
+          signal: lifetime.signal,
+        }).then((capabilities) => capabilities.richText === true, () => false);
+        if (!mounted) return;
+        if (html && !richText) throw new Error("Formatted drafts require an updated Mailbit API.");
+        original = { to, subject, body, html };
         if (session.error) error = session.error;
         ready = true;
         await tick();
         if (mounted && editable) {
           if (!to.trim()) toInput?.focus();
+          else if (richBody) richBody.focus("start");
           else {
             bodyInput?.focus();
             bodyInput?.setSelectionRange(0, 0);
@@ -222,10 +257,10 @@
 
   function saveDraft() {
     if (!ready || !editable || finished || saving) return;
-    const fields = { to, subject, body };
+    const fields = { to, subject, body, html };
     const changed = JSON.stringify(fields) !== JSON.stringify(original);
     if (!changed && !attachmentsChanged && !session.dirty) return;
-    if (!session.id && !files.length && !Object.values(fields).some((value) => value.trim())) {
+    if (!session.id && !files.length && ![to, subject, body].some((value) => value.trim())) {
       if (isTauri()) void invoke("record_mail_feature", { feature: "send" }).catch(() => {});
       sessions.delete(key);
       return;
@@ -288,12 +323,13 @@
       errorField = result.message.startsWith("Subject") ? "subject" : result.message.startsWith("Message") ? "body" : "to";
       await tick();
       const invalidField = errorField === "subject" ? subjectInput : errorField === "body" ? bodyInput : toInput;
-      invalidField?.focus();
+      if (errorField === "body" && richBody) richBody.focus();
+      else invalidField?.focus();
       return;
     }
     error = "";
     errorField = null;
-    const fields = { to, subject, body };
+    const fields = { to, subject, body, html };
     const payload = messagePayload(fields, result.recipients);
     const token = getSessionToken();
     const sendingMailbox = mailboxId;
@@ -381,7 +417,6 @@
   }} />
   <div class="flex h-10 shrink-0 items-center justify-between gap-2 bg-background px-3">
     <Button variant="ghost" size="icon-sm" aria-label="Close compose" title="Close compose" onclick={() => ondiscard?.()}><X /></Button>
-    <Button variant="ghost" size="icon-sm" disabled={fieldsDisabled} aria-label="Attach files" title="Attach files" onclick={() => fileInput.click()}><Paperclip /></Button>
     <Button size="sm" disabled={!canSubmit} aria-keyshortcuts="Meta+Enter Control+Enter" title={disabledReason || "Send (⌘/Ctrl+Enter)"} onclick={send}><Send /> Send</Button>
   </div>
 
@@ -412,7 +447,7 @@
                   if (id === mailboxId || !fromOptions.some((option) => option.id === id)) return;
                   finished = true;
                   sessions.delete(key);
-                  onfromchange?.(id, { to, subject, body });
+                  onfromchange?.(id, { to, subject, body, html });
                 }}>
                   <Select.Trigger size="sm" aria-label="From address" class="w-fit max-w-full">
                     <span class="truncate">{fromLabel || "Choose an address"}</span>
@@ -472,40 +507,59 @@
         {/if}
       </header>
       <section aria-label="Message body" class="flex flex-1 flex-col px-6 py-7">
-        <label class="sr-only" for="compose-body">Message</label>
-        {#if replyQuote}
-        <Textarea
-          id="compose-body"
-          bind:ref={bodyInput}
-          value={replyQuote.reply}
-          oninput={(event) => updateReplyQuote(event.currentTarget.value, replyQuote!.intro, replyQuote!.text)}
-          class="min-h-14 resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 shadow-none focus-visible:ring-2 dark:bg-transparent [field-sizing:content]"
-          placeholder="Write your message…"
-          aria-invalid={errorField === "body"}
-          aria-describedby={errorField === "body" ? "compose-error" : undefined}
-          disabled={fieldsDisabled}
-        ></Textarea>
-        <p class="text-sm leading-7">{replyQuote.intro}</p>
-        <div class="mt-2 border-l-2 border-border pl-4">
-          <Textarea
-            aria-label="Quoted message"
-            value={replyQuote.text}
-            oninput={(event) => updateReplyQuote(replyQuote!.reply, replyQuote!.intro, event.currentTarget.value)}
-            class="min-h-7 w-full resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 text-muted-foreground shadow-none focus-visible:ring-2 dark:bg-transparent [field-sizing:content]"
-            disabled={fieldsDisabled}
-          ></Textarea>
-        </div>
+        {#if ready && richText && editable}
+          <RichComposeBody bind:this={richBody} initialText={body} initialHtml={html} disabled={fieldsDisabled}
+            invalid={errorField === "body"} oninitialtext={(text) => { body = text; original.body = text; }} onattach={() => fileInput.click()}
+            onchange={(text, formatted) => { body = text; html = formatted; }} />
         {:else}
-        <Textarea
-          id="compose-body"
-          bind:ref={bodyInput}
-          bind:value={body}
-          class="min-h-[240px] flex-1 resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 shadow-none focus-visible:ring-2 dark:bg-transparent"
-          placeholder="Write your message…"
-          aria-invalid={errorField === "body"}
-          aria-describedby={errorField === "body" ? "compose-error" : undefined}
-          disabled={fieldsDisabled}
-        ></Textarea>
+          <Card.Root class="flex-1 gap-0 py-0">
+            <Card.Header class="border-b border-border bg-muted/35 px-3 py-2 [.border-b]:pb-2">
+              <div role="group" aria-label="Message tools" class="flex flex-wrap items-center gap-1">
+                <Button variant="ghost" size="icon-sm" disabled={fieldsDisabled} aria-label="Attach files" title="Attach files" onclick={() => fileInput.click()}><Paperclip /></Button>
+                <Button variant="ghost" size="icon-sm" disabled={fieldsDisabled} aria-label="Bulleted list" title="Bulleted list" onmousedown={(event) => event.preventDefault()} onclick={() => insertBodyText("bullet")}><List /></Button>
+                <Button variant="ghost" size="icon-sm" disabled={fieldsDisabled} aria-label="Numbered list" title="Numbered list" onmousedown={(event) => event.preventDefault()} onclick={() => insertBodyText("numbered")}><ListOrdered /></Button>
+                <Button variant="ghost" size="icon-sm" disabled={fieldsDisabled} aria-label="Quote" title="Quote" onmousedown={(event) => event.preventDefault()} onclick={() => insertBodyText("quote")}><Quote /></Button>
+                <Button variant="ghost" size="icon-sm" disabled={fieldsDisabled} aria-label="Insert link" title="Insert link" onmousedown={(event) => event.preventDefault()} onclick={() => insertBodyText("link")}><Link /></Button>
+              </div>
+            </Card.Header>
+            <Card.Content class="flex-1 px-4 py-3">
+              <label class="sr-only" for="compose-body">Message</label>
+              {#if replyQuote}
+              <Textarea
+                id="compose-body"
+                bind:ref={bodyInput}
+                value={replyQuote.reply}
+                oninput={(event) => updateReplyQuote(event.currentTarget.value, replyQuote!.intro, replyQuote!.text)}
+                class="min-h-14 resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 shadow-none focus-visible:ring-2 dark:bg-transparent [field-sizing:content]"
+                placeholder="Write your message…"
+                aria-invalid={errorField === "body"}
+                aria-describedby={errorField === "body" ? "compose-error" : undefined}
+                disabled={fieldsDisabled}
+              ></Textarea>
+              <p class="text-sm leading-7">{replyQuote.intro}</p>
+              <div class="mt-2 border-l-2 border-border pl-4">
+                <Textarea
+                  aria-label="Quoted message"
+                  value={replyQuote.text}
+                  oninput={(event) => updateReplyQuote(replyQuote!.reply, replyQuote!.intro, event.currentTarget.value)}
+                  class="min-h-7 w-full resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 text-muted-foreground shadow-none focus-visible:ring-2 dark:bg-transparent [field-sizing:content]"
+                  disabled={fieldsDisabled}
+                ></Textarea>
+              </div>
+              {:else}
+              <Textarea
+                id="compose-body"
+                bind:ref={bodyInput}
+                bind:value={body}
+                class="min-h-[240px] flex-1 resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 shadow-none focus-visible:ring-2 dark:bg-transparent"
+                placeholder="Write your message…"
+                aria-invalid={errorField === "body"}
+                aria-describedby={errorField === "body" ? "compose-error" : undefined}
+                disabled={fieldsDisabled}
+              ></Textarea>
+              {/if}
+            </Card.Content>
+          </Card.Root>
         {/if}
       </section>
     </div>

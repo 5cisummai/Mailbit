@@ -1573,7 +1573,7 @@
   ];
   let foldersOpen = $state(true);
   let overlayItem = $state<string | null>(null);
-  type ComposeDraftState = { key: string; to: string; subject: string; body: string; draftId?: string; mailboxId?: string; forwardMessageId?: string };
+  type ComposeDraftState = { key: string; to: string; subject: string; body: string; html?: string; draftId?: string; mailboxId?: string; forwardMessageId?: string };
   const composeSenders = $derived(mailboxes.flatMap((mailbox) =>
     mailbox.connected && mailbox.canSend && mailbox.email ? [{ id: mailbox.id, email: mailbox.email }] : [],
   ));
@@ -2359,6 +2359,7 @@
             initialTo={composeDraft.to}
             initialSubject={composeDraft.subject}
             initialBody={composeDraft.body}
+            initialHtml={composeDraft.html}
             ondiscard={closeCompose}
             onqueued={() => {
               if (mailboxInScope(senderId)) openSentAfterSend();

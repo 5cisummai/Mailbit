@@ -1,3 +1,4 @@
+import { sanitizeComposeHtml } from "./compose-html";
 import { and, eq } from "drizzle-orm";
 import { account } from "../db/auth-schema";
 import { db } from "../db/client";
@@ -543,7 +544,7 @@ export async function sendMessage(row: Mailbox, token: string, draft: DraftConte
     await providerFetch("https://graph.microsoft.com/v1.0/me/sendMail", token, "POST", {
       message: {
         subject: draft.subject,
-        body: { contentType: "Text", content: draft.body },
+        body: draft.html ? { contentType: "HTML", content: draft.html } : { contentType: "Text", content: draft.body },
         toRecipients: draft.to.map((address) => ({ emailAddress: { address } })),
         ...(draft.files?.length ? { attachments: draft.files.map(graphFile) } : {}),
       },
@@ -554,7 +555,7 @@ export async function sendMessage(row: Mailbox, token: string, draft: DraftConte
 }
 
 export type OutgoingFile = { name: string; bytes: Buffer };
-type DraftContent = { to: string[]; subject: string; body: string; files?: OutgoingFile[]; retained?: string[] };
+type DraftContent = { to: string[]; subject: string; body: string; html?: string; files?: OutgoingFile[]; retained?: string[] };
 const graphDirectFileLimit = 2 * 1024 * 1024;
 
 function graphFile(file: OutgoingFile) {
@@ -580,13 +581,26 @@ function draftMime(draft: DraftContent) {
     "",
     encodeMimeBody(Buffer.from(draft.body)),
   ].join("\r\n");
+  const alternative = "mailbit-" + crypto.randomUUID();
+  const bodyPart = draft.html ? [
+    'Content-Type: multipart/alternative; boundary="' + alternative + '"',
+    "",
+    "--" + alternative,
+    textPart,
+    "--" + alternative,
+    "Content-Type: text/html; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    encodeMimeBody(Buffer.from(draft.html)),
+    "--" + alternative + "--",
+  ].join("\r\n") : textPart;
   const boundary = "mailbit-" + crypto.randomUUID();
   const files = draft.files ?? [];
   const parts = files.length ? [
     'Content-Type: multipart/mixed; boundary="' + boundary + '"',
     "",
     "--" + boundary,
-    textPart,
+    bodyPart,
     ...files.flatMap((file) => [
       "--" + boundary,
       "Content-Type: application/octet-stream",
@@ -597,7 +611,7 @@ function draftMime(draft: DraftContent) {
       encodeMimeBody(file.bytes),
     ]),
     "--" + boundary + "--",
-  ] : [textPart];
+  ] : [bodyPart];
   const mime = [
     "To: " + draft.to.join(",\r\n "),
     "Subject: " + encodedSubject,
@@ -622,14 +636,18 @@ export async function loadDraft(row: Mailbox, token: string, id: string) {
     ));
     const parsed = gmailMessage(message, true);
     const parts = gmailAttachmentParts(message.payload, message.id);
-    const simpleBody = (part: any) => part?.mimeType === "text/plain" && !part.body?.attachmentId;
+    const inlineBody = (part: any, type: string) => part?.mimeType === type && !part.body?.attachmentId && !gmailPartAttachment(part);
+    const simpleBody = (part: any) => inlineBody(part, "text/plain") ||
+      (part?.mimeType === "multipart/alternative" && part.parts?.length === 2 &&
+        inlineBody(part.parts[0], "text/plain") && inlineBody(part.parts[1], "text/html") &&
+        parsed.html !== undefined && sanitizeComposeHtml(parsed.html) === parsed.html);
     const simpleMixed = message.payload?.mimeType === "multipart/mixed" &&
       simpleBody(message.payload.parts?.[0]) &&
       message.payload.parts.slice(1).every((part: any, index: number) =>
         !part.parts?.length && parts.some(({ info }) => info.kind === "file" && info.id === message.id + ":0." + (index + 1)));
 
     return {
-      id, to: headers.get("to") ?? "", subject: headers.get("subject") ?? "", body: parsed.body ?? "",
+      id, to: headers.get("to") ?? "", subject: headers.get("subject") ?? "", body: parsed.body ?? "", html: parsed.html ? sanitizeComposeHtml(parsed.html) : undefined,
       attachments: parts.map(({ info }) => info),
       messageId: message.id as string,
       editable: (simpleBody(message.payload) || simpleMixed) &&
@@ -640,11 +658,15 @@ export async function loadDraft(row: Mailbox, token: string, id: string) {
   const data = await providerFetch(path + "?$select=isDraft,toRecipients,ccRecipients,bccRecipients,replyTo,subject,body,hasAttachments", token);
   if (!data.isDraft) throw new MailError(404, "Draft not found.");
   const attachments = data.hasAttachments ? await listAttachments(row, token, id) : [];
+  const bodyType = data.body?.contentType?.toLowerCase();
+  const content = typeof data.body?.content === "string" ? data.body.content : "";
+  const htmlBody = bodyType === "html" ? (content.match(/<body(?:\s[^>]*)?>([\s\S]*?)<\/body>/i)?.[1] ?? content).trim() : undefined;
+  const html = htmlBody === undefined ? undefined : sanitizeComposeHtml(htmlBody);
   return {
     attachments, messageId: id,
     id, to: (data.toRecipients ?? []).map((item: { emailAddress: { address: string } }) => item.emailAddress.address).join(", "),
-    subject: data.subject ?? "", body: data.body?.contentType?.toLowerCase() === "text" ? data.body.content : "",
-    editable: data.body?.contentType?.toLowerCase() === "text" && attachments.every(({ kind }) => kind === "file") &&
+    subject: data.subject ?? "", body: bodyType === "text" ? content : "", html,
+    editable: (bodyType === "text" || (html !== undefined && html === htmlBody)) && attachments.every(({ kind }) => kind === "file") &&
       !data.ccRecipients?.length && !data.bccRecipients?.length && !data.replyTo?.length,
   };
 }
@@ -652,7 +674,7 @@ export async function loadDraft(row: Mailbox, token: string, id: string) {
 export async function saveDraft(row: Mailbox, token: string, draft: DraftContent, id?: string, sendToken?: string) {
   const path = id === undefined ? (row.providerId === "google" ? gmailDrafts : graphBase) : draftPath(row, id);
   const previous = id === undefined ? undefined : await loadDraft(row, token, id);
-  if (previous && !previous.editable) {
+  if (previous && (!previous.editable || (previous.html && draft.html === undefined))) {
     throw new MailError(400, "Open this draft in your mail provider to preserve its original content.");
   }
   const retained = draft.retained ?? previous?.attachments.map(({ id }) => id) ?? [];
@@ -687,7 +709,7 @@ export async function saveDraft(row: Mailbox, token: string, draft: DraftContent
   }
   const saved = await providerFetch(path, token, id === undefined ? "POST" : "PATCH", {
     subject: draft.subject,
-    body: { contentType: "Text", content: draft.body },
+    body: draft.html ? { contentType: "HTML", content: draft.html } : { contentType: "Text", content: draft.body },
     toRecipients: draft.to.map((address) => ({ emailAddress: { address } })),
   });
   const savedId = (id ?? saved.id) as string;
