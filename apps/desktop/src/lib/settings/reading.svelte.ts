@@ -14,7 +14,7 @@ export const markReadOptions = {
   manual: "Manually",
 } as const;
 
-function preference<T extends string>(name: string, options: Record<T, string>, fallback: T) {
+function preference<T extends string>(name: string, options: Record<T, string>, fallback: T, deviceOnly = false) {
   const key = `mailbit.ui.${name}`;
   const valid = (value: unknown): value is T => typeof value === "string" && Object.hasOwn(options, value);
   let initial = fallback;
@@ -32,7 +32,7 @@ function preference<T extends string>(name: string, options: Record<T, string>, 
     set(next: string) {
       if (!valid(next)) return;
       value = next;
-      if (browser && !isPortableAccountScoped()) {
+      if (browser && (deviceOnly || !isPortableAccountScoped())) {
         try {
           localStorage.setItem(key, next);
         } catch {
@@ -46,8 +46,11 @@ function preference<T extends string>(name: string, options: Record<T, string>, 
 const textSize = preference<keyof typeof readingTextSizes>("readingTextSize", readingTextSizes, "normal");
 const markRead = preference<keyof typeof markReadOptions>("markRead", markReadOptions, "opening");
 const plainText = preference<"true" | "false">("plainTextReading", { true: "On", false: "Off" }, "false");
+const conversationView = preference<"true" | "false">("conversationView", { true: "On", false: "Off" }, "false", true);
 
 export const readingSettings = {
+  get conversationView() { return conversationView.value === "true"; },
+  setConversationView(value: boolean) { conversationView.set(value ? "true" : "false"); },
   get textSize() { return textSize.value; },
   setTextSize(value: string) {
     if (!Object.hasOwn(readingTextSizes, value)) return;

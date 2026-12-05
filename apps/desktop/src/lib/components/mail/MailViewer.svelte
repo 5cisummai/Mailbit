@@ -6,10 +6,13 @@
   import * as Avatar from "$lib/components/ui/avatar";
   import { Badge } from "$lib/components/ui/badge";
   import { Skeleton } from "$lib/components/ui/skeleton";
-  import { Archive, Trash2, Clock, Star, Tag, Tags, ChevronUp, ChevronDown, Paperclip, Reply, Forward, MailOpen, Mail, FileText } from "@lucide/svelte";
+  import { Archive, Trash2, Clock, Star, Tag, Tags, ChevronUp, ChevronDown, Paperclip, Reply, Forward, MailOpen, Mail, FileText, Info } from "@lucide/svelte";
+  import * as Tooltip from "$lib/components/ui/tooltip";
   import { privacySettings } from "$lib/settings/privacy.svelte";
   import { readingSettings, readingTextScale } from "$lib/settings/reading.svelte";
+  import PlainMessageBody from "./PlainMessageBody.svelte";
   import EmailBody from "./EmailBody.svelte";
+  import ReaderConversation from "./ReaderConversation.svelte";
   import MailEmptyState from "./MailEmptyState.svelte";
   import MessageCategoryBadge from "./MessageCategoryBadge.svelte";
   import { type MessageCategory } from "./category-corrections";
@@ -171,7 +174,7 @@
   }
 </script>
 
-{#snippet addressRow(label: string, people: string[], photo: string | null = null, senderClass = "")}
+{#snippet addressRow(label: string, people: string[], photo: string | null = null, senderClass = "", email?: string | null)}
   <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-start gap-2 text-sm">
     <dt class="pt-1 text-muted-foreground">{label}:</dt>
     <dd class="flex flex-wrap gap-x-4 gap-y-2">
@@ -181,7 +184,12 @@
             {#if index === 0 && photo}<Avatar.Image src={photo} alt="" />{/if}
             <Avatar.Fallback class={`text-[10px] ${index === 0 ? senderClass : ""}`}>{senderInitials(person)}</Avatar.Fallback>
           </Avatar.Root>
-          <span class="break-all">{person}</span>
+          <span class="flex min-w-0 flex-wrap gap-x-2">
+            <span class="break-all">{person}</span>
+            {#if email && email.toLowerCase() !== person.toLowerCase()}
+              <span class="break-all text-muted-foreground">{email}</span>
+            {/if}
+          </span>
         </span>
       {/each}
     </dd>
@@ -324,7 +332,23 @@
                 <Avatar.Fallback class={senderColorClass(message.sender, message.senderEmail)}>{senderInitials(message.sender)}</Avatar.Fallback>
               </Avatar.Root>
               <div class="min-w-0 flex-1">
-                <p class="font-semibold">{message.sender}</p>
+                <div class="flex items-center gap-1.5">
+                  <p class="min-w-0 break-words font-semibold">{message.sender}</p>
+                  {#if message.senderEmail && message.senderEmail.toLowerCase() !== message.sender.toLowerCase()}
+                    <Tooltip.Provider>
+                      <Tooltip.Root>
+                        <Tooltip.Trigger>
+                          {#snippet child({ props })}
+                            <button {...props} type="button" class="shrink-0 rounded text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2" aria-label="Sender email">
+                              <Info class="size-4" aria-hidden="true" />
+                            </button>
+                          {/snippet}
+                        </Tooltip.Trigger>
+                        <Tooltip.Content class="max-w-72 break-all">{message.senderEmail}</Tooltip.Content>
+                      </Tooltip.Root>
+                    </Tooltip.Provider>
+                  {/if}
+                </div>
                 <Collapsible.Trigger class="flex max-w-full items-center gap-1 rounded text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2">
                   <span class="truncate">To {(message.to ?? ["Me"]).join(", ")}</span>
                   <ChevronDown size={14} class="shrink-0" aria-hidden="true" />
@@ -334,7 +358,7 @@
             </div>
             <Collapsible.Content>
               <dl class="mt-3 space-y-2 rounded-lg border p-3">
-                {@render addressRow("From", [message.sender], senderPhoto, senderColorClass(message.sender, message.senderEmail))}
+                {@render addressRow("From", [message.sender], senderPhoto, senderColorClass(message.sender, message.senderEmail), message.senderEmail)}
                 {@render addressRow("To", message.to ?? ["Me"])}
                 {#if message.cc?.length}{@render addressRow("CC", message.cc)}{/if}
                 {#if message.replyTo?.length}{@render addressRow("Reply-To", message.replyTo)}{/if}
@@ -366,13 +390,13 @@
         {:else if readerStatus}
           <p class="text-sm text-muted-foreground" role="status">{readerStatus}</p>
         {:else if readingSettings.plainText}
-          <p class="whitespace-pre-wrap leading-7" style:font-size={`${14 * textScale}px`}>{plainBody}</p>
+          <PlainMessageBody text={plainBody} {textScale} />
         {:else if message.html}
           {#key JSON.stringify([mailboxId, messageId, message.html, textScale, privacySettings.remoteImages])}
             <EmailBody html={message.html} {textScale} autoLoadImages={privacySettings.remoteImages === "proxy"} />
           {/key}
         {:else}
-          <p class="whitespace-pre-wrap leading-7" style:font-size={`${14 * textScale}px`}>{message.body ?? message.preview}</p>
+          <PlainMessageBody text={message.body ?? message.preview} {textScale} />
         {/if}
         {#if message.attachments?.length}
           <ul aria-label="Attachments" class="mt-4 flex flex-wrap gap-2">
@@ -382,6 +406,11 @@
           </ul>
         {/if}
       </section>
+      {#if readingSettings.conversationView && mailboxId && messageId && folder !== "drafts"}
+        {#key JSON.stringify([mailboxId, messageId])}
+          <ReaderConversation {mailboxId} {messageId} {textScale} />
+        {/key}
+      {/if}
       {#if !readerOnly}
       <footer class="flex gap-2 px-6 pb-8">
         <Button variant="outline" title={sendTitle ?? "Reply"} disabled={busy} onclick={() => onreply?.()}><Reply /> Reply</Button>

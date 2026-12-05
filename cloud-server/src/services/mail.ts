@@ -11,6 +11,8 @@ export type { Mailbox, Provider } from "./mailbox-oauth";
 export type MailFolder = "inbox" | "sent" | "drafts" | "spam" | "trash" | "archive" | "all" | "starred";
 type Message = {
   id: string;
+  conversationId?: string;
+  internetMessageId?: string;
   sender: string;
   senderEmail?: string;
   to?: string[];
@@ -204,6 +206,8 @@ function gmailMessage(data: any, includeBody: boolean): Message {
   const recipients = parseMailboxAddressList(headers.get("to") ?? "");
   const message: Message = {
     id: data.id,
+    conversationId: typeof data.threadId === "string" ? data.threadId : undefined,
+    internetMessageId: headers.get("message-id")?.trim() || undefined,
     sender: sender.name,
     senderEmail: sender.email,
     to: recipients.map((recipient) => recipient.name),
@@ -226,6 +230,8 @@ function graphMessage(data: any, includeBody: boolean): Message {
   const categories = Array.isArray(data.categories) ? data.categories.map(String) : [];
   const message: Message = {
     id: data.id,
+    conversationId: typeof data.conversationId === "string" ? data.conversationId : undefined,
+    internetMessageId: typeof data.internetMessageId === "string" ? data.internetMessageId.trim() || undefined : undefined,
     sender: from?.name || from?.address || "Unknown sender",
     senderEmail: typeof from?.address === "string" && from.address.trim() ? from.address.trim() : undefined,
     to: graphPeople(data.toRecipients),
@@ -247,9 +253,53 @@ export async function loadMessage(row: Mailbox, token: string, id: string, full 
     const params = new URLSearchParams({ format: "full" });
     return gmailMessage(await providerFetch(`${gmailBase}/${encodeURIComponent(id)}?${params}`, token), full);
   }
-  const fields = "id,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories" + (full ? ",body" : "");
+  const fields = "id,conversationId,internetMessageId,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories" + (full ? ",body" : "");
   return graphMessage(await providerFetch(`${graphBase}/${encodeURIComponent(id)}?$select=${fields}`, token), full);
 }
+export async function loadConversation(row: Mailbox, token: string, messageId: string) {
+  const anchor = await loadMessage(row, token, messageId);
+  const id = anchor.conversationId;
+  if (!id) return [];
+
+  // A message sent to yourself can have separate Inbox and Sent copies.
+  const providerIds = new Set([anchor.id]);
+  const internetIds = new Set(anchor.internetMessageId ? [anchor.internetMessageId] : []);
+  function uniqueRelated(messages: Message[]) {
+    return messages.filter((message) => {
+      if (providerIds.has(message.id) || (message.internetMessageId && internetIds.has(message.internetMessageId))) return false;
+      providerIds.add(message.id);
+      if (message.internetMessageId) internetIds.add(message.internetMessageId);
+      return true;
+    });
+  }
+
+  if (row.providerId === "google") {
+    const path = `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(id)}?format=full`;
+    const thread = await providerFetch(path, token);
+    return uniqueRelated((thread.messages ?? []).map((message: unknown) => gmailMessage(message, false)));
+  }
+
+  const params = new URLSearchParams({
+    "$filter": `conversationId eq '${id.replaceAll("'", "''")}'`,
+    "$select": "id,conversationId,internetMessageId,subject,from,receivedDateTime,bodyPreview",
+    "$top": "100",
+  });
+  const messages: Message[] = [];
+  let next: string | undefined = `${graphBase}?${params}`;
+  const visited = new Set<string>();
+  while (next) {
+    const url = new URL(next);
+    if (url.origin + url.pathname !== graphBase || visited.has(url.href)) {
+      throw new MailError(502, "Could not load the conversation.");
+    }
+    visited.add(url.href);
+    const page = await providerFetch(url.href, token);
+    messages.push(...(page.value ?? []).map((message: unknown) => graphMessage(message, false)));
+    next = page["@odata.nextLink"];
+  }
+  return uniqueRelated(messages);
+}
+
 export async function listMessages(row: Mailbox, token: string, requested: number, cursor?: string, folder: MailFolder = "inbox") {
   if (row.providerId === "google") {
     const params = new URLSearchParams({ maxResults: String(requested) });
@@ -271,7 +321,7 @@ export async function listMessages(row: Mailbox, token: string, requested: numbe
     const messages = await Promise.all((result.messages ?? []).map((item: any) => loadMessage(row, token, item.id)));
     return { messages, nextCursor: result.nextPageToken ?? null };
   }
-  const params = new URLSearchParams({ "$top": String(requested), "$select": "id,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories", "$orderby": "receivedDateTime desc" });
+  const params = new URLSearchParams({ "$top": String(requested), "$select": "id,conversationId,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories", "$orderby": "receivedDateTime desc" });
   if (cursor) {
     try {
       const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));

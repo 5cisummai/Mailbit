@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { account } from "../../db/auth-schema";
 import { db } from "../../db/client";
 import { accountReference, diagnostic, errorKind } from "../../lib/diagnostics";
-import { MailError, validId, ownedMailbox, hasCapability, providerToken, loadMessage, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
+import { MailError, validId, ownedMailbox, hasCapability, providerToken, loadMessage, loadConversation, listMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
 import { asMailbox } from "../../services/mailbox-oauth";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
@@ -157,6 +157,16 @@ mailboxes.get("/:mailboxId/messages", async (c) => {
     console.error("Could not load inbox categories");
     return c.json({ ...page, taxonomy: null });
   }
+});
+mailboxes.get("/:mailboxId/messages/:messageId/conversation", async (c) => {
+  const id = c.req.param("messageId");
+  if (!validId(id)) throw new MailError(400, "Invalid message ID.");
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  const token = await providerToken(row, c.req.raw.headers);
+  const messages = await loadConversation(row, token, id);
+  return c.json({ messages: messages.map(({ id, sender, subject, preview, receivedAt }) => ({
+    id, sender, subject, preview, receivedAt,
+  })) });
 });
 mailboxes.get("/:mailboxId/messages/:messageId", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));

@@ -36,6 +36,16 @@
 <Item.Separator />
 <Item.Root size="sm" role="listitem" class="rounded-none">
   <Item.Content>
+    <Item.Title><label for="conversation-view">Conversation view</label></Item.Title>
+    <Item.Description id="conversation-view-description">Show related messages in the reader.</Item.Description>
+  </Item.Content>
+  <Item.Actions>
+    <Checkbox id="conversation-view" aria-describedby="conversation-view-description" checked={readingSettings.conversationView} onCheckedChange={(checked) => readingSettings.setConversationView(checked === true)} />
+  </Item.Actions>
+</Item.Root>
+<Item.Separator />
+<Item.Root size="sm" role="listitem" class="rounded-none">
+  <Item.Content>
     <Item.Title id="mark-read-label">Mark as read</Item.Title>
     <Item.Description id="mark-read-description">Choose when a message is marked as read.</Item.Description>
   </Item.Content>
