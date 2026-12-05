@@ -18,10 +18,7 @@ async function drain(name: string, runOnce: () => Promise<boolean>) {
 /** Run categorization drains in-process alongside the API. Safe to call once at startup. */
 export function startCategorizationWorker() {
   const priority = { incomingStreak: 0 };
-  diagnostic("categorization.worker_started", {
-    redisConfigured: !!process.env.CATEGORIZATION_REDIS_URL,
-    incomingSync: incomingSyncEnabled(),
-  });
+  diagnostic("categorization.worker_started", { incomingSync: incomingSyncEnabled() });
   const tasks = [
     drain("classification jobs", () => runCategorizationOnce(model, undefined, priority)),
     drain("backfill jobs", runBackfillOnce),

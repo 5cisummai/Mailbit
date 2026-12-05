@@ -19,13 +19,13 @@ Bun + Hono + PostgreSQL + Drizzle Kit + Better Auth server.
 
    Set `DATABASE_URL` and replace `BETTER_AUTH_SECRET` with a long random value.
 
-3. Start PostgreSQL and Redis, push the schema, and run the dev server.
+3. Start PostgreSQL, push the schema, and run the dev server.
 
    ```bash
    bun run dev:setup
    ```
 
-The `dev:setup` script starts the local containers, runs `db:push`, then starts
+The `dev:setup` script starts the local Postgres container, runs `db:push`, then starts
 the server. After editing the Drizzle schema, rerun `bun run db:push` from
 `cloud-server` against your local database. Review any data-loss prompt before
 accepting it.
@@ -115,8 +115,8 @@ Run the database-backed server suite with:
 bun run test:integration
 ```
 
-This starts disposable PostgreSQL and Redis containers, pushes the current
-schema, runs the suite, and removes both containers on exit.
+This starts a disposable PostgreSQL container, pushes the current
+schema, runs the suite, and removes the container on exit.
 Docker and installed Bun dependencies are required. Tests use a fixed
 `mailbit_test` database name inside that disposable container. A Bun test
 preload refuses execution without the integration runner marker and that exact
@@ -125,7 +125,7 @@ production database. Keep database-backed tests under the preload guard.
 
 ### Request limits
 
-The MVP rate limiter stores counters in process memory, so run a single API
+The MVP rate limiter and categorization payload store use process memory, so run a single API
 instance. When placing the API behind a reverse proxy, set
 `RATE_LIMIT_TRUSTED_PROXIES` to the exact immediate peer IP addresses and have
 the proxy overwrite `X-Real-IP` with the client's address. Requests from any
@@ -203,13 +203,11 @@ classifications. Status includes discovery progress and any reconnect or retry
 state for background intake. Completed classifications and manual overrides are
 stored per view in Mailbit. Categorization never writes provider labels.
 
-Queued excerpts live in dedicated memory-only Redis for at most two hours
-from fetch time. Set `CATEGORIZATION_REDIS_URL` on the API.
-Provision Redis with snapshots and append-only persistence disabled, no backups
-or persistent volumes, and restrict access to the Mailbit services. The Redis
-connection checks the persistence settings. Ensure infrastructure snapshots
-and crash dumps exclude this instance. Postgres stores job metadata and
-category results, and AI Filter proposals still process inbox samples in memory.
+Queued excerpts live in process memory for at most two hours from fetch time.
+They are discarded on expiry, completion, stop, or process restart, and are never
+written to Postgres. Postgres stores job metadata and category results, and AI
+Filter proposals still process inbox samples in memory. Keep a single API
+replica so the in-process store stays coherent with the worker loops.
 
 If your local database still has the old summary column, stop the API
 before pushing the current schema. The push drops that column. Existing saved

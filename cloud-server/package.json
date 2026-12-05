@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun --watch src/index.ts",
-    "dev:setup": "docker compose up -d --wait postgres categorization-redis && bun run db:push && bun run dev",
+    "dev:setup": "docker compose up -d --wait postgres && bun run db:push && bun run dev",
     "start": "bun src/index.ts",
     "typecheck": "tsc --noEmit",
     "db:generate-auth": "bun x auth@latest generate --config ./src/lib/auth.ts --output ./src/db/auth-schema.ts --adapter drizzle --dialect postgresql --yes",

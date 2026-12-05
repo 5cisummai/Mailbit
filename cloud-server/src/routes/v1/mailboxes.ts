@@ -157,9 +157,7 @@ mailboxes.get("/:mailboxId/messages", async (c) => {
     }),
     folder === "inbox" && process.env.CATEGORIZATION_INBOX_FALLBACK !== "false"
       ? enqueue(row.id, page.messages, undefined, fetchedAt).catch((error: unknown) => {
-          diagnostic("categorization.inbox_enqueue_failed", {
-            ...context, ...diagnosticError(error), redisConfigured: !!process.env.CATEGORIZATION_REDIS_URL,
-          });
+          diagnostic("categorization.inbox_enqueue_failed", { ...context, ...diagnosticError(error) });
         })
       : Promise.resolve(),
   ]);
