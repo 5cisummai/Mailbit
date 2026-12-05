@@ -1664,7 +1664,7 @@
   ];
   let foldersOpen = $state(true);
   let overlayItem = $state<string | null>(null);
-  type ComposeDraftState = { key: string; to: string; subject: string; body: string; html?: string; draftId?: string; mailboxId?: string; forwardMessageId?: string };
+  type ComposeDraftState = { key: string; to: string; cc?: string; bcc?: string; subject: string; body: string; html?: string; draftId?: string; mailboxId?: string; forwardMessageId?: string };
   const composeSenders = $derived(mailboxes.flatMap((mailbox) =>
     mailbox.connected && mailbox.canSend && mailbox.email ? [{ id: mailbox.id, email: mailbox.email }] : [],
   ));
@@ -1825,10 +1825,10 @@
       {#if isMailView && activeMessage && !splitView}
         <Button variant="ghost" size="sm" onclick={closeMessage}><ArrowLeft /> {folderLabel}</Button>
       {:else}
+        {@const HeaderIcon = isMailView ? currentFolder.icon : actions.find((action) => action.label === selectedItem)?.icon}
         <div class="pointer-events-none flex min-w-0 items-center gap-2">
-          {#if isMailView}
-            {@const FolderIcon = currentFolder.icon}
-            <FolderIcon size={16} class="pointer-events-none shrink-0 text-muted-foreground" />
+          {#if HeaderIcon}
+            <HeaderIcon size={16} class="pointer-events-none shrink-0 text-muted-foreground" aria-hidden="true" />
           {/if}
           <span class="pointer-events-none truncate text-sm font-medium">{selectedItem}</span>
         </div>
@@ -2483,6 +2483,8 @@
               composeDraft = { ...fields, mailboxId, key: crypto.randomUUID() };
             }}
             initialTo={composeDraft.to}
+            initialCc={composeDraft.cc}
+            initialBcc={composeDraft.bcc}
             initialSubject={composeDraft.subject}
             initialBody={composeDraft.body}
             initialHtml={composeDraft.html}

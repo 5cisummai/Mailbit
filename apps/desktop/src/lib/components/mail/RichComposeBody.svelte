@@ -142,7 +142,6 @@
 
 <style>
   .compose-editor :global(.tiptap) { min-height: 240px; outline: none; overflow-wrap: anywhere; }
-  .compose-editor :global(.tiptap:focus-visible) { outline: 2px solid var(--ring); border-radius: 4px; }
   .compose-editor :global(.tiptap > p:only-child:has(> br.ProseMirror-trailingBreak)::before) {
     content: "Write your message…";
     color: var(--muted-foreground);

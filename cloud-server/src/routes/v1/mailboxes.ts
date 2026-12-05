@@ -52,7 +52,7 @@ mailboxes.get("/inbox-activity", async (c) => {
   }));
   return c.json({ mailboxes });
 });
-mailboxes.get("/compose-capabilities", (c) => c.json({ richText: true }));
+mailboxes.get("/compose-capabilities", (c) => c.json({ richText: true, ccBcc: true }));
 mailboxes.get("/:mailboxId", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   return c.json({ mailbox: await mailboxDetails(row, c.req.raw.headers) });
@@ -396,10 +396,16 @@ mailboxes.post("/:mailboxId/messages/send", draftLimit, async (c) => {
 });
 
 function parseDraftContent(input: unknown, allowEmpty = false) {
-  const { to, subject, body, html } = (input ?? {}) as Record<string, unknown>;
+  const { to, cc, bcc, subject, body, html } = (input ?? {}) as Record<string, unknown>;
   const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
-  if (!Array.isArray(to) || (!allowEmpty && to.length < 1) || to.length > 25 ||
-    to.some((address) => typeof address !== "string" || address.length > 254 || /\s/.test(address) || !email.test(address)) ||
+  const validRecipients = (addresses: unknown): addresses is string[] =>
+    Array.isArray(addresses) && addresses.length <= 25 &&
+    addresses.every((address) => typeof address === "string" && address.length <= 254 && !/\s/.test(address) && email.test(address));
+  if (!validRecipients(to) || (cc !== undefined && !validRecipients(cc)) || (bcc !== undefined && !validRecipients(bcc))) {
+    throw new MailError(400, "Provide valid To, Cc, and Bcc recipients.");
+  }
+  const count = to.length + (cc?.length ?? 0) + (bcc?.length ?? 0);
+  if ((!allowEmpty && count === 0) || count > 25 ||
     typeof subject !== "string" || subject.length > 250 || /[\x00-\x1f]/.test(subject) ||
     typeof body !== "string" || body.length > 100_000) {
     throw new MailError(400, "Provide valid recipients, subject, and plain text body.");
@@ -407,16 +413,21 @@ function parseDraftContent(input: unknown, allowEmpty = false) {
   if (html !== undefined && (typeof html !== "string" || html.length > 200_000)) {
     throw new MailError(400, "The formatted message is too large or invalid.");
   }
-  return { to: to as string[], subject, body, html: typeof html === "string" ? sanitizeComposeHtml(html) : undefined };
+  return { to, cc, bcc, subject, body, html: typeof html === "string" ? sanitizeComposeHtml(html) : undefined };
 }
 
 mailboxes.get("/:mailboxId/drafts/:id", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   const draft = await loadDraft(row, await providerToken(row, c.req.raw.headers), c.req.param("id"));
-  if (draft.html && c.req.query("richText") !== "true") {
-    return c.json({ ...draft, html: undefined, editable: false });
-  }
-  return c.json(draft);
+  const supportsRichText = c.req.query("richText") === "true";
+  const supportsCcBcc = c.req.query("ccBcc") === "true";
+  return c.json({
+    ...draft,
+    html: supportsRichText ? draft.html : undefined,
+    cc: supportsCcBcc ? draft.cc : undefined,
+    bcc: supportsCcBcc ? draft.bcc : undefined,
+    editable: draft.editable && (supportsRichText || !draft.html) && (supportsCcBcc || (!draft.cc && !draft.bcc)),
+  });
 });
 mailboxes.post("/:mailboxId/drafts", draftLimit, async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));

@@ -1,5 +1,5 @@
 <script module lang="ts">
-  type DraftFields = { to: string; subject: string; body: string; html?: string };
+  type DraftFields = { to: string; cc?: string; bcc?: string; subject: string; body: string; html?: string };
   type StoredFile = { id: string; name: string; size: number; kind: string };
   type DraftSession = { id?: string; fields?: DraftFields; pending?: Promise<void>; error?: string; dirty?: boolean; editable?: boolean; files?: File[]; retained?: StoredFile[]; attachmentsChanged?: boolean };
   const sessions = new Map<string, DraftSession>();
@@ -34,7 +34,7 @@
   import { Input } from "$lib/components/ui/input";
   import * as Select from "$lib/components/ui/select";
   import { Textarea } from "$lib/components/ui/textarea";
-  import { extractEmail, parseRecipients, validateCompose } from "./compose";
+  import { parseRecipients, validateCompose } from "./compose";
   import { queueSend } from "./undo-send";
   import { playSendSound } from "./send-feedback";
   import { desktopUpdates } from "$lib/desktop-updates.svelte";
@@ -46,6 +46,8 @@
     fromOptions = [],
     onfromchange,
     initialTo = "",
+    initialCc = "",
+    initialBcc = "",
     initialSubject = "",
     initialBody = "",
     initialHtml,
@@ -63,6 +65,8 @@
     fromOptions?: { id: string; email: string }[];
     onfromchange?: (id: string, fields: DraftFields) => void;
     initialTo?: string;
+    initialCc?: string;
+    initialBcc?: string;
     initialSubject?: string;
     initialBody?: string;
     initialHtml?: string;
@@ -78,6 +82,9 @@
   // The parent remounts this component (via `{#key}`) for each new draft, so initial values are read once.
   // svelte-ignore state_referenced_locally
   let to = $state(initialTo);
+  // svelte-ignore state_referenced_locally
+  let copies = $state({ cc: initialCc, bcc: initialBcc });
+  let supportsCcBcc = $state(false);
   // svelte-ignore state_referenced_locally
   let subject = $state(initialSubject);
   // svelte-ignore state_referenced_locally
@@ -108,8 +115,37 @@
     error = "";
   }
 
-  function messagePayload(content: DraftFields, recipients: string[]) {
-    const message = JSON.stringify({ ...content, to: recipients });
+  const recipientFields = ["to", "cc", "bcc"] as const;
+  type RecipientField = (typeof recipientFields)[number];
+
+  function composeFields(): DraftFields {
+    return { to, cc: copies.cc, bcc: copies.bcc, subject, body, html };
+  }
+
+  function parseAddressFields() {
+    const addresses = { to: [], cc: [], bcc: [] } as Record<RecipientField, string[]>;
+    for (const field of recipientFields) {
+      const value = field === "to" ? to : copies[field];
+      if (!parseRecipients(value).length) continue;
+      const result = validateCompose({ to: value, subject: "", body: "" });
+      if (!result.ok) return { ok: false as const, field, message: result.message };
+      addresses[field] = result.recipients;
+    }
+    if (addresses.to.length + addresses.cc.length + addresses.bcc.length > 25) {
+      return { ok: false as const, field: "to" as const, message: "You can send to at most 25 recipients." };
+    }
+    return { ok: true as const, addresses };
+  }
+
+  function messageContent(content: DraftFields, addresses: Record<RecipientField, string[]>) {
+    return {
+      subject: content.subject, body: content.body, html: content.html, to: addresses.to,
+      ...(supportsCcBcc ? { cc: addresses.cc, bcc: addresses.bcc } : {}),
+    };
+  }
+
+  function messagePayload(content: ReturnType<typeof messageContent>) {
+    const message = JSON.stringify(content);
     if (!attachmentsChanged) return message;
     const payload = new FormData();
     payload.set("message", message);
@@ -117,7 +153,7 @@
     for (const file of retained) payload.append("retain", file.id);
     return payload;
   }
-  let errorField = $state<"to" | "subject" | "body" | null>(null);
+  let errorField = $state<RecipientField | "subject" | "body" | null>(null);
   let subjectInput: HTMLInputElement | null = $state(null);
   let toInput: HTMLInputElement | null = $state(null);
   let bodyInput: HTMLTextAreaElement | null = $state(null);
@@ -191,13 +227,13 @@
         if (!mounted) return;
         sessions.set(key, session);
         if (session.id && !session.dirty) {
-          const draft = await request<DraftFields & { editable: boolean; attachments?: StoredFile[] }>(draftPath(session.id) + "?richText=true");
+          const draft = await request<DraftFields & { editable: boolean; attachments?: StoredFile[] }>(draftPath(session.id) + "?richText=true&ccBcc=true");
           if (!mounted) return;
           session.editable = draft.editable;
           session.retained = draft.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
           session.files = [];
           session.attachmentsChanged = false;
-          session.fields = { to: draft.to, subject: draft.subject, body: draft.body, html: draft.html };
+          session.fields = { to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject, body: draft.body, html: draft.html };
         }
         editable = session.editable ?? true;
         files = session.files ?? [];
@@ -222,13 +258,19 @@
           if (!mounted) return;
           if (forwarded.length) updateAttachments(forwarded, []);
         }
-        if (session.fields) ({ to, subject, body, html } = session.fields);
-        richText = await request<{ richText?: boolean }>("/v1/mailboxes/compose-capabilities", {
+        if (session.fields) {
+          ({ to, subject, body, html } = session.fields);
+          copies = { cc: session.fields.cc ?? "", bcc: session.fields.bcc ?? "" };
+        }
+        const capabilities = await request<{ richText?: boolean; ccBcc?: boolean }>("/v1/mailboxes/compose-capabilities", {
           signal: lifetime.signal,
-        }).then((capabilities) => capabilities.richText === true, () => false);
+        }).catch(() => null);
         if (!mounted) return;
+        richText = capabilities?.richText === true;
+        supportsCcBcc = capabilities?.ccBcc === true;
+        if (!supportsCcBcc && (copies.cc || copies.bcc)) throw new Error("Cc and Bcc drafts require an updated Mailbit API.");
         if (html && !richText) throw new Error("Formatted drafts require an updated Mailbit API.");
-        original = { to, subject, body, html };
+        original = composeFields();
         if (session.error) error = session.error;
         ready = true;
         await tick();
@@ -257,10 +299,10 @@
 
   function saveDraft() {
     if (!ready || !editable || finished || saving) return;
-    const fields = { to, subject, body, html };
+    const fields = composeFields();
     const changed = JSON.stringify(fields) !== JSON.stringify(original);
     if (!changed && !attachmentsChanged && !session.dirty) return;
-    if (!session.id && !files.length && ![to, subject, body].some((value) => value.trim())) {
+    if (!session.id && !files.length && ![to, copies.cc, copies.bcc, subject, body].some((value) => value.trim())) {
       if (isTauri()) void invoke("record_mail_feature", { feature: "send" }).catch(() => {});
       sessions.delete(key);
       return;
@@ -268,12 +310,13 @@
 
     session.fields = fields;
     session.dirty = true;
-    const recipients = parseRecipients(to).map(extractEmail);
-    if (!canSave || recipients.some((address) => !address)) {
-      session.error = canSave ? "Fix the recipient addresses to save this draft." : "Reconnect to grant permission to save drafts.";
+    const recipients = parseAddressFields();
+    if (!canSave || !recipients.ok) {
+      session.error = !canSave ? "Reconnect to grant permission to save drafts."
+        : !recipients.ok ? recipients.message : undefined;
       return;
     }
-    const payload = messagePayload(fields, recipients.filter((address) => address !== null));
+    const payload = messagePayload(messageContent(fields, recipients.addresses));
     saving = true;
     const save = (async () => {
       try {
@@ -317,7 +360,16 @@
 
   async function send() {
     if (!canSubmit || finished || desktopUpdates.restarting) return;
-    const result = validateCompose({ to, subject, body });
+    const recipients = parseAddressFields();
+    if (!recipients.ok) {
+      error = recipients.message;
+      errorField = recipients.field;
+      await tick();
+      composePage?.querySelector<HTMLInputElement>(`#compose-${recipients.field}`)?.focus();
+      return;
+    }
+    const allRecipients = Object.values(recipients.addresses).flat();
+    const result = validateCompose({ to: allRecipients.join(", "), subject, body });
     if (!result.ok) {
       error = result.message;
       errorField = result.message.startsWith("Subject") ? "subject" : result.message.startsWith("Message") ? "body" : "to";
@@ -329,8 +381,9 @@
     }
     error = "";
     errorField = null;
-    const fields = { to, subject, body, html };
-    const payload = messagePayload(fields, result.recipients);
+    const fields = composeFields();
+    const content = messageContent(fields, recipients.addresses);
+    const payload = messagePayload(content);
     const token = getSessionToken();
     const sendingMailbox = mailboxId;
     const directSendPath = `/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/send`;
@@ -365,7 +418,7 @@
           session.dirty = false;
           if (token !== getSessionToken()) throw new Error("Send canceled because mailbox access changed.");
           await request(draftPath(saved.id) + "/send", {
-            method: "POST", body: JSON.stringify({ ...fields, to: result.recipients }),
+            method: "POST", body: JSON.stringify(content),
           });
         } else {
           await request(session.id ? draftPath(session.id) + "/send" : directSendPath, {
@@ -447,7 +500,7 @@
                   if (id === mailboxId || !fromOptions.some((option) => option.id === id)) return;
                   finished = true;
                   sessions.delete(key);
-                  onfromchange?.(id, { to, subject, body, html });
+                  onfromchange?.(id, composeFields());
                 }}>
                   <Select.Trigger size="sm" aria-label="From address" class="w-fit max-w-full">
                     <span class="truncate">{fromLabel || "Choose an address"}</span>
@@ -479,6 +532,18 @@
               disabled={fieldsDisabled}
             />
           </div>
+          {#if supportsCcBcc}
+            {#each [{ field: "cc", label: "Cc" }, { field: "bcc", label: "Bcc" }] as { field, label } (field)}
+              {@const key = field as "cc" | "bcc"}
+              <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
+                <label class="text-muted-foreground" for={`compose-${key}`}>{label}:</label>
+                <Input id={`compose-${key}`} bind:value={copies[key]} class={`${fieldClass} h-8 px-0`}
+                  type="text" autocomplete="off" spellcheck={false} disabled={fieldsDisabled}
+                  placeholder="name@example.com" aria-invalid={errorField === key}
+                  aria-describedby={errorField === key ? "compose-error" : undefined} />
+              </div>
+            {/each}
+          {/if}
         </div>
         {#if files.length || retained.length}
           <ul aria-label="Attachments" class="flex flex-wrap gap-2 text-sm">
@@ -530,7 +595,7 @@
                 bind:ref={bodyInput}
                 value={replyQuote.reply}
                 oninput={(event) => updateReplyQuote(event.currentTarget.value, replyQuote!.intro, replyQuote!.text)}
-                class="min-h-14 resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 shadow-none focus-visible:ring-2 dark:bg-transparent [field-sizing:content]"
+                class="min-h-14 resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 shadow-none focus-visible:ring-0 dark:bg-transparent [field-sizing:content]"
                 placeholder="Write your message…"
                 aria-invalid={errorField === "body"}
                 aria-describedby={errorField === "body" ? "compose-error" : undefined}
@@ -542,7 +607,7 @@
                   aria-label="Quoted message"
                   value={replyQuote.text}
                   oninput={(event) => updateReplyQuote(replyQuote!.reply, replyQuote!.intro, event.currentTarget.value)}
-                  class="min-h-7 w-full resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 text-muted-foreground shadow-none focus-visible:ring-2 dark:bg-transparent [field-sizing:content]"
+                  class="min-h-7 w-full resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 text-muted-foreground shadow-none focus-visible:ring-0 dark:bg-transparent [field-sizing:content]"
                   disabled={fieldsDisabled}
                 ></Textarea>
               </div>
@@ -551,7 +616,7 @@
                 id="compose-body"
                 bind:ref={bodyInput}
                 bind:value={body}
-                class="min-h-[240px] flex-1 resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 shadow-none focus-visible:ring-2 dark:bg-transparent"
+                class="min-h-[240px] flex-1 resize-none border-0 bg-transparent px-0 py-0 text-sm leading-7 shadow-none focus-visible:ring-0 dark:bg-transparent"
                 placeholder="Write your message…"
                 aria-invalid={errorField === "body"}
                 aria-describedby={errorField === "body" ? "compose-error" : undefined}

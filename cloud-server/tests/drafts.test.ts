@@ -5,8 +5,10 @@ import { listMessages, loadDraft, saveDraft, type Mailbox } from "../src/service
 test("Gmail lists and updates drafts by stable draft ID", async () => {
   const originalFetch = globalThis.fetch;
   const row = { providerId: "google" } as Mailbox;
-  const content = { to: [], subject: "Notes", body: "In progress" };
-  const message = { id: "message-before-update", payload: { mimeType: "text/plain", headers: [{ name: "Subject", value: "Notes" }] } };
+  const content = { to: [], cc: ["copy@example.com"], bcc: ["blind@example.com"], subject: "Notes", body: "In progress" };
+  const message = { id: "message-before-update", payload: { mimeType: "text/plain", headers: [
+    { name: "Subject", value: "Notes" }, { name: "Cc", value: "copy@example.com" }, { name: "Bcc", value: "blind@example.com" },
+  ] } };
   const calls: string[] = [];
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
     const path = new URL(input).pathname.split("/me/")[1];
@@ -14,11 +16,15 @@ test("Gmail lists and updates drafts by stable draft ID", async () => {
     if (path === "drafts" && init?.method === "GET") return Response.json({ drafts: [{ id: "draft-id", message }] });
     if (path === "messages/message-before-update") return Response.json(message);
     if (init?.method === "GET") return Response.json({ message });
+    const raw = Buffer.from(JSON.parse(String(init?.body)).message.raw, "base64url").toString();
+    expect(raw).toContain("Cc: copy@example.com\r\n");
+    expect(raw).toContain("Bcc: blind@example.com\r\n");
     return Response.json({ id: "draft-id", message: { id: "message-after-update" } });
   }) as typeof fetch;
   try {
     expect((await listMessages(row, "token", 10, undefined, "drafts")).messages[0]?.id).toBe("draft-id");
-    expect(await loadDraft(row, "token", "draft-id")).toMatchObject({ subject: "Notes", editable: true });
+    expect(await loadDraft(row, "token", "draft-id")).toMatchObject({ subject: "Notes", cc: "copy@example.com", bcc: "blind@example.com", editable: true });
+    await expect(saveDraft(row, "token", { to: [], subject: "Old client", body: "" }, "draft-id")).rejects.toThrow("preserve its original content");
     expect(await saveDraft(row, "token", content)).toEqual({ id: "draft-id" });
     expect(await saveDraft(row, "token", content, "draft-id")).toEqual({ id: "draft-id" });
     await saveDraft(row, "token", { ...content, to: ["a@example.com"] }, "draft-id", "send-token");
@@ -36,14 +42,23 @@ test("Outlook only updates and sends messages that are drafts", async () => {
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
     const path = new URL(input).pathname;
     calls.push(`${init?.method} ${path}`);
-    if (init?.method === "GET") return Response.json({ isDraft: path.endsWith("/draft-id"), body: { contentType: "HTML", content: `<html><body>${html}</body></html>` } });
-    if (init?.method === "PATCH") expect(JSON.parse(String(init.body)).body).toEqual({ contentType: "HTML", content: html });
+    if (init?.method === "GET") return Response.json({
+      isDraft: path.endsWith("/draft-id"),
+      body: { contentType: "HTML", content: `<html><body>${html}</body></html>` },
+      ccRecipients: [{ emailAddress: { address: "copy@example.com" } }],
+      bccRecipients: [{ emailAddress: { address: "blind@example.com" } }],
+    });
+    if (init?.method === "PATCH") expect(JSON.parse(String(init.body))).toMatchObject({
+      body: { contentType: "HTML", content: html },
+      ccRecipients: [],
+      bccRecipients: [{ emailAddress: { address: "blind@example.com" } }],
+    });
     return new Response(null, { status: 204 });
   }) as typeof fetch;
-  const content = { to: ["a@example.com"], subject: "", body: "Hello", html };
+  const content = { to: ["a@example.com"], cc: [], bcc: ["blind@example.com"], subject: "", body: "Hello", html };
   try {
     await expect(saveDraft(row, "token", content, "sent-message")).rejects.toThrow("Draft not found");
-    expect(await loadDraft(row, "token", "draft-id")).toMatchObject({ editable: true, html });
+    expect(await loadDraft(row, "token", "draft-id")).toMatchObject({ editable: true, html, cc: "copy@example.com", bcc: "blind@example.com" });
     await saveDraft(row, "token", content, "draft-id", "send-token");
     expect(calls.filter((call) => !call.startsWith("GET"))).toEqual([
       "PATCH /v1.0/me/messages/draft-id",

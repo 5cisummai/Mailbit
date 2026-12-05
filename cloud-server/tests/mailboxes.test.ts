@@ -50,6 +50,18 @@ beforeAll(async () => {
     if (url.hostname === "graph.microsoft.com") {
       if (new Headers(init?.headers).get("authorization") !== "Bearer test-graph-token") throw new Error("Wrong Graph token");
       if (url.pathname === "/v1.0/me") return Response.json({ mail: "graph-owner@example.test" });
+      if (url.pathname === "/v1.0/me/messages/g1/attachments") {
+        if (url.searchParams.get("$select")?.split(",").includes("contentId")) {
+          return Response.json({ error: { code: "BadRequest" } }, { status: 400 });
+        }
+        return Response.json({ value: [
+          { "@odata.type": "#microsoft.graph.fileAttachment", id: "document", name: "report.pdf", size: 10, isInline: false },
+          { "@odata.type": "microsoft.graph.fileAttachment", id: "inline-file", name: "logo.png", size: 5, isInline: true },
+        ] });
+      }
+      if (url.pathname === "/v1.0/me/messages/g1/attachments/inline-file") {
+        return Response.json({ "@odata.type": "#microsoft.graph.fileAttachment", contentId: "<logo@example.test>" });
+      }
       if (url.pathname.endsWith("/masterCategories")) return Response.json({ value: [{ displayName: "Projects" }] });
       if (init?.method && init.method !== "GET") return new Response(null, { status: 204 });
       const folder = url.pathname.match(/\/mailFolders\/([^/]+)\/messages$/)?.[1];
@@ -80,7 +92,7 @@ const headers = () => ({ authorization: `Bearer ${sessionToken}`, origin: "http:
 test("compose capabilities are served before the mailbox ID route", async () => {
   const response = await app.request("/v1/mailboxes/compose-capabilities", { headers: headers() });
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ richText: true });
+  expect(await response.json()).toEqual({ richText: true, ccBcc: true });
 });
 
 test("mailbox search uses the provider index for Gmail and Outlook", async () => {
@@ -164,6 +176,15 @@ test("embedding inputs retain later body content and omit quoted replies", () =>
   expect(chunks.every((text) => text.startsWith("Subject: Project update\nFrom: Alex"))).toBe(true);
   expect(chunks.join(" ")).toContain("The venue has moved.");
   expect(chunks.join(" ")).not.toContain("The old venue.");
+});
+
+test("Outlook lists files and resolves inline content IDs without selecting a file-only field on the list", async () => {
+  const response = await app.request(`/v1/mailboxes/${microsoftId}/messages/g1/attachments`, { headers: headers() });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ attachments: [
+    { id: "document", kind: "file" },
+    { id: "inline-file", kind: "inline", contentId: "logo@example.test" },
+  ] });
 });
 
 function deferred<T>() {

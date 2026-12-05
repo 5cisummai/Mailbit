@@ -569,7 +569,9 @@ export async function sendMessage(row: Mailbox, token: string, draft: DraftConte
       message: {
         subject: draft.subject,
         body: draft.html ? { contentType: "HTML", content: draft.html } : { contentType: "Text", content: draft.body },
-        toRecipients: draft.to.map((address) => ({ emailAddress: { address } })),
+        toRecipients: graphRecipients(draft.to),
+        ccRecipients: graphRecipients(draft.cc),
+        bccRecipients: graphRecipients(draft.bcc),
         ...(draft.files?.length ? { attachments: draft.files.map(graphFile) } : {}),
       },
     });
@@ -579,8 +581,16 @@ export async function sendMessage(row: Mailbox, token: string, draft: DraftConte
 }
 
 export type OutgoingFile = { name: string; bytes: Buffer };
-type DraftContent = { to: string[]; subject: string; body: string; html?: string; files?: OutgoingFile[]; retained?: string[] };
+type DraftContent = { to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; html?: string; files?: OutgoingFile[]; retained?: string[] };
 const graphDirectFileLimit = 2 * 1024 * 1024;
+
+function graphRecipients(addresses: string[] = []) {
+  return addresses.map((address) => ({ emailAddress: { address } }));
+}
+
+function graphRecipientLine(recipients: { emailAddress: { address: string } }[] = []) {
+  return recipients.map(({ emailAddress }) => emailAddress.address).join(", ");
+}
 
 function graphFile(file: OutgoingFile) {
   return {
@@ -637,7 +647,9 @@ function draftMime(draft: DraftContent) {
     "--" + boundary + "--",
   ] : [bodyPart];
   const mime = [
-    "To: " + draft.to.join(",\r\n "),
+    ...(draft.to.length ? ["To: " + draft.to.join(",\r\n ")] : []),
+    ...(draft.cc?.length ? ["Cc: " + draft.cc.join(",\r\n ")] : []),
+    ...(draft.bcc?.length ? ["Bcc: " + draft.bcc.join(",\r\n ")] : []),
     "Subject: " + encodedSubject,
     "MIME-Version: 1.0",
     ...parts,
@@ -671,11 +683,10 @@ export async function loadDraft(row: Mailbox, token: string, id: string) {
         !part.parts?.length && parts.some(({ info }) => info.kind === "file" && info.id === message.id + ":0." + (index + 1)));
 
     return {
-      id, to: headers.get("to") ?? "", subject: headers.get("subject") ?? "", body: parsed.body ?? "", html: parsed.html ? sanitizeComposeHtml(parsed.html) : undefined,
+      id, to: headers.get("to") ?? "", cc: headers.get("cc") ?? "", bcc: headers.get("bcc") ?? "", subject: headers.get("subject") ?? "", body: parsed.body ?? "", html: parsed.html ? sanitizeComposeHtml(parsed.html) : undefined,
       attachments: parts.map(({ info }) => info),
       messageId: message.id as string,
       editable: (simpleBody(message.payload) || simpleMixed) &&
-        !headers.has("cc") && !headers.has("bcc") &&
         !headers.has("in-reply-to") && !headers.has("references") && !headers.has("reply-to"),
     };
   }
@@ -688,17 +699,18 @@ export async function loadDraft(row: Mailbox, token: string, id: string) {
   const html = htmlBody === undefined ? undefined : sanitizeComposeHtml(htmlBody);
   return {
     attachments, messageId: id,
-    id, to: (data.toRecipients ?? []).map((item: { emailAddress: { address: string } }) => item.emailAddress.address).join(", "),
+    id, to: graphRecipientLine(data.toRecipients), cc: graphRecipientLine(data.ccRecipients), bcc: graphRecipientLine(data.bccRecipients),
     subject: data.subject ?? "", body: bodyType === "text" ? content : "", html,
     editable: (bodyType === "text" || (html !== undefined && html === htmlBody)) && attachments.every(({ kind }) => kind === "file") &&
-      !data.ccRecipients?.length && !data.bccRecipients?.length && !data.replyTo?.length,
+      !data.replyTo?.length,
   };
 }
 
 export async function saveDraft(row: Mailbox, token: string, draft: DraftContent, id?: string, sendToken?: string) {
   const path = id === undefined ? (row.providerId === "google" ? gmailDrafts : graphBase) : draftPath(row, id);
   const previous = id === undefined ? undefined : await loadDraft(row, token, id);
-  if (previous && (!previous.editable || (previous.html && draft.html === undefined))) {
+  if (previous && (!previous.editable || (previous.html && draft.html === undefined) ||
+    (previous.cc && draft.cc === undefined) || (previous.bcc && draft.bcc === undefined))) {
     throw new MailError(400, "Open this draft in your mail provider to preserve its original content.");
   }
   const retained = draft.retained ?? previous?.attachments.map(({ id }) => id) ?? [];
@@ -734,7 +746,9 @@ export async function saveDraft(row: Mailbox, token: string, draft: DraftContent
   const saved = await providerFetch(path, token, id === undefined ? "POST" : "PATCH", {
     subject: draft.subject,
     body: draft.html ? { contentType: "HTML", content: draft.html } : { contentType: "Text", content: draft.body },
-    toRecipients: draft.to.map((address) => ({ emailAddress: { address } })),
+    toRecipients: graphRecipients(draft.to),
+    ccRecipients: graphRecipients(draft.cc),
+    bccRecipients: graphRecipients(draft.bcc),
   });
   const savedId = (id ?? saved.id) as string;
   const savedPath = draftPath(row, savedId);
@@ -842,6 +856,10 @@ function gmailAttachmentParts(payload: any, messageId: string) {
   return entries;
 }
 
+function isGraphFileAttachment(item: { "@odata.type"?: string }) {
+  return item["@odata.type"]?.replace(/^#/, "") === "microsoft.graph.fileAttachment";
+}
+
 function attachmentPath(row: Mailbox, id: string) {
   if (!validId(id)) throw new MailError(400, "Invalid message ID.");
   return (row.providerId === "google" ? gmailBase : graphBase) + "/" + encodeURIComponent(id);
@@ -853,7 +871,7 @@ export async function listAttachments(row: Mailbox, token: string, id: string): 
     const message = await providerFetch(path + "?format=full", token);
     return gmailAttachmentParts(message.payload, message.id).map(({ info }) => info);
   }
-  const query = "?$select=id,name,size,contentType,isInline,contentId";
+  const query = "?$select=id,name,size,contentType,isInline";
   const attachments: AttachmentInfo[] = [];
   let page = path + "/attachments" + query;
   let providerUrl: string | undefined;
@@ -862,7 +880,11 @@ export async function listAttachments(row: Mailbox, token: string, id: string): 
     visited.add(page);
     const result = await providerFetch(page, token);
     for (const item of result.value ?? []) {
-      const isFile = item["@odata.type"] === "#microsoft.graph.fileAttachment";
+      const isFile = isGraphFileAttachment(item);
+      const inlineFile = isFile && item.isInline;
+      const contentId = inlineFile && !item.contentId && validId(item.id)
+        ? (await providerFetch(path + "/attachments/" + encodeURIComponent(item.id), token)).contentId
+        : item.contentId;
       if (!isFile && providerUrl === undefined) {
         const message = await providerFetch(path + "?$select=webLink", token);
         providerUrl = message.webLink ?? "";
@@ -871,7 +893,7 @@ export async function listAttachments(row: Mailbox, token: string, id: string): 
         id: item.id, name: item.name || "Attachment", size: item.size ?? 0,
         mediaType: item.contentType || "application/octet-stream",
         kind: isFile ? (item.isInline ? "inline" : "file") : "provider",
-        contentId: item.contentId?.replace(/^<|>$/g, ""),
+        contentId: typeof contentId === "string" ? contentId.replace(/^<|>$/g, "") : undefined,
         providerUrl: isFile ? undefined : providerUrl,
       });
     }
@@ -898,7 +920,7 @@ export async function downloadAttachment(row: Mailbox, token: string, id: string
   }
   const endpoint = path + "/attachments/" + encodeURIComponent(attachmentId);
   const metadata = await providerFetch(endpoint + "?$select=id", token);
-  if (metadata["@odata.type"] !== "#microsoft.graph.fileAttachment") throw new MailError(404, "Open this attachment in Outlook.");
+  if (!isGraphFileAttachment(metadata)) throw new MailError(404, "Open this attachment in Outlook.");
   const response = await fetch(endpoint + "/$value", {
     headers: { Authorization: "Bearer " + token },
     redirect: "error",
