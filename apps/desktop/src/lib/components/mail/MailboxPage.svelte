@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { timeZonePreference } from "$lib/settings/time-zone.svelte";
   import { consumeInboxReveal, onboardingComplete } from "$lib/onboarding";
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import * as Collapsible from "$lib/components/ui/collapsible";
@@ -9,14 +10,20 @@
   import { Reply, Forward, Tag, Tags } from "@lucide/svelte";
   import * as Dialog from "$lib/components/ui/dialog";
   import { Button, buttonVariants } from "$lib/components/ui/button";
+  import { Badge } from "$lib/components/ui/badge";
+  import { Checkbox } from "$lib/components/ui/checkbox";
+  import * as Item from "$lib/components/ui/item";
+  import * as Popover from "$lib/components/ui/popover";
+  import MessageCategoryBadge from "./MessageCategoryBadge.svelte";
+  import { categoryColor } from "./category-colors";
   import * as Avatar from "$lib/components/ui/avatar";
   import { MediaQuery, SvelteSet } from "svelte/reactivity";
   import * as Command from "$lib/components/ui/command";
   import { uiSettings } from "$lib/settings/ui.svelte";
   import { readingSettings } from "$lib/settings/reading.svelte";
   import { onMount, tick, untrack } from "svelte";
-  import { ApiError, getSessionToken, hasSession, peekRequest, peekSenderPhoto, request, requestSenderPhoto, signOut } from "$lib/api";
-  import type { Taxonomy } from "$lib/settings/categorization";
+  import { ApiError, getSessionToken, hasSession, peekRequest, peekSenderPhoto, request, requestSenderPhoto, senderPhotoKeys, senderPhotoMaxAge, signOut } from "$lib/api";
+  import { categoryDefinitions, type Taxonomy } from "$lib/settings/categorization";
   import MailList from "./MailList.svelte";
   import MailEmptyState from "./MailEmptyState.svelte";
   import MailViewer from "./MailViewer.svelte";
@@ -34,12 +41,13 @@
   import { acceptCategorySnapshot, clearMessageCategories, initialCategorySnapshot, rejectStaleTaxonomy } from "./category-snapshot";
   import { createReadTracker } from "./read-tracker";
   import { mailFolderRoutes, mailFolders, type MailFolderId } from "./folders";
+  import { messagePagePath } from "./message-query";
   import {
     groupEntriesByCategory,
     hasAttachments,
     listCorrespondent,
     sampleLabels,
-    timeGroup,
+    createTimeGrouper,
     timeGroups,
     type MailLabel,
     type Message,
@@ -54,7 +62,8 @@
   const refreshInBackground = isTauri() && /Macintosh/i.test(navigator.userAgent);
   let { folder: routeFolder }: { folder: MailFolderId } = $props();
   const revealInbox = consumeInboxReveal();
-  let shortcut = $state<MailLabel | null>(null);
+  type SidebarLabel = MailLabel & { key: string; source: string; mailboxId?: string };
+  let shortcut = $state<SidebarLabel | null>(null);
   const folder = $derived(shortcut ? "all" : routeFolder);
   const currentFolder = $derived(mailFolders[folder]);
   const folderLabel = $derived(shortcut?.name ?? currentFolder.label);
@@ -72,11 +81,13 @@
   const connectedMailboxes = $derived(mailboxes.filter((mailbox) => mailbox.connected));
   let mailboxFilter = $state<string[] | null>(null);
   const visibleMailboxes = $derived(connectedMailboxes.filter(({ id }) => mailboxFilter === null || mailboxFilter.includes(id)));
-  const showCombinedList = $derived(showAllMailboxes && visibleMailboxes.length > 1);
-  const mailboxScope = $derived(showCombinedList ? JSON.stringify(visibleMailboxes.map(({ id }) => id)) : selectedMailbox);
+  const nativeShortcut = $derived(shortcut && !shortcut.mailboxId ? shortcut.id : null);
+  const listMailboxes = $derived(nativeShortcut ? connectedMailboxes : visibleMailboxes);
+  const showCombinedList = $derived(!shortcut?.mailboxId && (Boolean(nativeShortcut) || showAllMailboxes) && listMailboxes.length > 1);
+  const mailboxScope = $derived(showCombinedList ? JSON.stringify(listMailboxes.map(({ id }) => id)) : selectedMailbox);
   const mailboxOf = (message: Message) => message.mailboxId ?? selectedMailbox;
   const mailboxInScope = (mailboxId: string) => showCombinedList
-    ? visibleMailboxes.some(({ id }) => id === mailboxId)
+    ? listMailboxes.some(({ id }) => id === mailboxId)
     : mailboxId === selectedMailbox;
   let nextCursor = $state<string | null>(null);
   let paginationError = $state("");
@@ -90,35 +101,57 @@
   let bodyLoading = $state(false);
   let refreshStatus = $state("");
   let labels = $state<MailLabel[]>([]);
-  let observedLabels = $state<MailLabel[]>([]);
+  let labelsLoading = $state(false);
+  let labelsError = $state("");
+  let labelRequest = 0;
+  let observedLabelsByMailbox = $state<Record<string, MailLabel[]>>({});
+  const observedLabels = $derived(observedLabelsByMailbox[selectedMailbox] ?? []);
   const availableLabels = $derived([...labels, ...observedLabels.filter((label) => !labels.some(({ id }) => id === label.id))]);
   let sidebarLabelIds = $state<string[] | null>(null);
+  let labelsByMailbox = $state<Record<string, MailLabel[]>>({});
+  let sidebarLoading = $state(false);
+  let sidebarError = $state("");
+  let sidebarRequest = 0;
+  const sidebarOptions = $derived<SidebarLabel[]>([
+    ...standardSidebarLabels(),
+    ...connectedMailboxes.flatMap((mailbox) => {
+      const catalog = labelsByMailbox[mailbox.id] ?? [];
+      const options = mailbox.id === selectedMailbox ? availableLabels : [
+        ...catalog,
+        ...(observedLabelsByMailbox[mailbox.id] ?? []).filter(({ id }) => !catalog.some((label) => label.id === id)),
+      ];
+      const source = mailbox.email || (mailbox.provider === "google" ? "Gmail" : "Outlook");
+      return options.map((label) => ({ ...label, source, mailboxId: mailbox.id, key: JSON.stringify([mailbox.id, label.id]) }));
+    }),
+  ]);
+
+  function standardSidebarLabels(): SidebarLabel[] {
+    return categoryDefinitions.map(({ id, name }) => ({ id, name, key: "mailbit:" + id, source: "Mailbit" }));
+  }
   let categoryView = $state(1);
   let viewLabelIds = $state<Record<number, string[]>>({});
   const savedLabels = $derived(viewLabelIds[categoryView] ?? []);
-  const queryLabels = $derived(shortcut ? [shortcut.id] : folder === "inbox" && !showCombinedList ? savedLabels : []);
-  const sidebarLabels = $derived((sidebarLabelIds ?? availableLabels.map(({ id }) => id))
-    .flatMap((id) => availableLabels.find((label) => label.id === id) ?? []));
+  const queryLabels = $derived(shortcut ? (shortcut.mailboxId ? [shortcut.id] : []) : folder === "inbox" && !showCombinedList ? savedLabels : []);
+  const sidebarLabels = $derived((sidebarLabelIds ?? sidebarOptions.map(({ key }) => key))
+    .flatMap((key) => sidebarOptions.find((label) => label.key === key) ?? []));
   let labelEditor = $state<"sidebar" | "view" | null>(null);
   let draftLabelIds = $state<string[]>([]);
-  const editorLabelIds = $derived([...new Set([...draftLabelIds, ...availableLabels.map(({ id }) => id)])]);
+  const editorLabelIds = $derived([...new Set([...draftLabelIds, ...(labelEditor === "sidebar" ? sidebarOptions.map(({ key }) => key) : availableLabels.map(({ id }) => id))])]);
   let messageQueryRevision = 0;
 
   function loadLabelPreferences(mailboxId: string) {
     try {
       const preferences = JSON.parse(localStorage.getItem(`mailbit:labels:${mailboxId}`) ?? "{}");
       const ids = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
-      sidebarLabelIds = Array.isArray(preferences.sidebar) ? ids(preferences.sidebar) : null;
       viewLabelIds = Object.fromEntries(Object.entries(preferences.views ?? {}).map(([version, value]) => [version, ids(value)]));
     } catch {
-      sidebarLabelIds = null;
       viewLabelIds = {};
     }
   }
 
   function persistLabelPreferences() {
     try {
-      localStorage.setItem(`mailbit:labels:${selectedMailbox}`, JSON.stringify({ sidebar: sidebarLabelIds, views: viewLabelIds }));
+      localStorage.setItem(`mailbit:labels:${selectedMailbox}`, JSON.stringify({ ...JSON.parse(localStorage.getItem(`mailbit:labels:${selectedMailbox}`) ?? "{}"), views: viewLabelIds }));
     } catch {
       toast.error("Could not save label preferences on this device.");
     }
@@ -126,6 +159,9 @@
 
   function resetMessageQuery() {
     messageQueryRevision++;
+    loading = false;
+    loadingMore = false;
+    refreshPending = false;
     messages = [];
     hasMessagePage = false;
     loadedMore = false;
@@ -142,14 +178,28 @@
     readerStatus = "";
     readStatus = "";
     categoryRefreshController?.abort();
-    if (loading) refreshPending = true;
-    else void loadMessages(undefined, true);
+    void loadMessages();
   }
 
-  function selectLabelShortcut(label: MailLabel | null) {
+  function selectLabelShortcut(label: SidebarLabel | null) {
     overlayItem = null;
-    if (label) showAllMailboxes = false;
-    if (shortcut?.id === label?.id) return;
+    if (shortcut?.key === label?.key) return;
+    if (label?.mailboxId) {
+      if (selectedMailbox !== label.mailboxId) {
+        categoryView = 1;
+        categorySnapshot = initialCategorySnapshot();
+        categoryErrors = {};
+        activateMailbox(label.mailboxId);
+      }
+    } else if (label) {
+      if (categoryView !== 1) categorySnapshot = initialCategorySnapshot();
+      categoryView = 1;
+    } else if (!visibleMailboxes.some(({ id }) => id === selectedMailbox) && visibleMailboxes[0]) {
+      categoryView = 1;
+      categorySnapshot = initialCategorySnapshot();
+      categoryErrors = {};
+      activateMailbox(visibleMailboxes[0].id);
+    }
     shortcut = label;
     resetMessageQuery();
   }
@@ -157,8 +207,7 @@
   function activateMailbox(id: string) {
     clearTimeout(markReadTimer);
     selectedMailbox = id;
-    labels = [];
-    observedLabels = [];
+    labels = labelsByMailbox[id] ?? [];
     categoryViews = [];
     loadLabelPreferences(id);
     void loadLabels(id);
@@ -200,7 +249,8 @@
   }
 
   function editLabelPreferences(mode: "sidebar" | "view") {
-    draftLabelIds = mode === "sidebar" ? (sidebarLabelIds ?? availableLabels.map(({ id }) => id)).slice() : savedLabels.slice();
+    draftLabelIds = mode === "sidebar" ? (sidebarLabelIds ?? sidebarOptions.map(({ key }) => key)).slice() : savedLabels.slice();
+    if (mode === "sidebar" && !sidebarLoading) void loadSidebarLabels();
     labelEditor = mode;
   }
 
@@ -214,14 +264,23 @@
   }
 
   function saveLabelPreferences() {
-    if (labelEditor === "sidebar") sidebarLabelIds = draftLabelIds.slice();
+    if (labelEditor === "sidebar") {
+      sidebarLabelIds = draftLabelIds.slice();
+      if (user) {
+        try {
+          localStorage.setItem(`mailbit:sidebar-labels:${user.id}`, JSON.stringify(sidebarLabelIds));
+        } catch {
+          toast.error("Could not save label preferences on this device.");
+        }
+      }
+    }
     else {
       if (JSON.stringify(savedLabels) !== JSON.stringify(draftLabelIds)) {
         viewLabelIds = { ...viewLabelIds, [categoryView]: draftLabelIds.slice() };
         if (folder === "inbox") resetMessageQuery();
       }
     }
-    persistLabelPreferences();
+    if (labelEditor === "view") persistLabelPreferences();
     labelEditor = null;
   }
 
@@ -421,33 +480,17 @@
     const scope = mailboxScope;
     const revision = messageQueryRevision;
     const readSnapshot = readTracker.snapshot();
-    try {
-      const cursors: Record<string, string> = nextCursor ? JSON.parse(nextCursor) : {};
-      const targets = visibleMailboxes.filter(({ id }) => !cursor || cursors[id]);
-      const results = await Promise.allSettled(targets.map(async ({ id }) => {
-        const params = new URLSearchParams({ limit: "30", folder: activeFolder, view: "1" });
-        if (cursor) params.set("cursor", cursors[id]);
-        const page = await request<MessagePage>(`/v1/mailboxes/${encodeURIComponent(id)}/messages?${params}`, manual ? { cache: "reload" } : undefined);
-        return { mailboxId: id, page };
-      }));
-      if (!mounted || revision !== messageQueryRevision || mailboxScope !== scope || folder !== activeFolder) return;
-      const pages = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-      const failure = results.find((result) => result.status === "rejected");
-      const failureDetail = failure?.status === "rejected" && failure.reason instanceof Error ? failure.reason.message : "Could not load messages.";
-      if (!pages.length) {
-        if (!cursor) recordInboxLoad(activeFolder, started, false);
-        if (cursor) paginationError = `Could not load more messages. ${failureDetail}`;
-        else if (!hasMessagePage) { mailboxStatus = failureDetail; mailboxState = "error"; }
-        if (!cursor && (manual || hasMessagePage)) refreshStatus = `Could not refresh ${folderName.toLowerCase()}. ${failureDetail}`;
-        return;
-      }
+    const cursors: Record<string, string> = nextCursor ? JSON.parse(nextCursor) : {};
+    function applyPages(pages: { mailboxId: string; page: MessagePage }[]) {
+      if (!pages.length) return;
+      for (const { mailboxId, page } of pages) observeMessageLabels(mailboxId, page.messages);
       const messageKey = (mailboxId: string, id: string) => JSON.stringify([mailboxId, id]);
       const incoming = new Map(pages.flatMap(({ mailboxId, page }) => page.messages.map((message): [string, Message] => [
         messageKey(mailboxId, message.id),
         {
           ...message,
           mailboxId,
-          category: undefined,
+          category: nativeShortcut ? message.category : undefined,
           unread: readTracker.wasReadSince(mailboxId, message.id, readSnapshot) ? false : message.unread,
           receivedAt: new Date(message.receivedAt),
         },
@@ -491,6 +534,29 @@
       hasMessagePage = true;
       mailboxState = "ready";
       mailboxStatus = messages.length ? "" : mailFolders[activeFolder].emptyStatus;
+    }
+
+    try {
+      const targets = listMailboxes.filter(({ id }) => !cursor || cursors[id]).map(({ id: mailboxId }) => ({
+        mailboxId,
+        path: messagePagePath(mailboxId, activeFolder, 1, { category: nativeShortcut, cursor: cursor ? cursors[mailboxId] : undefined }),
+      }));
+      if (!cursor && !manual && !hasMessagePage) {
+        applyPages(targets.flatMap(({ mailboxId, path }) => {
+          const cached = peekRequest<MessagePage>(path, 15 * 60_000);
+          return cached ? [{ mailboxId, page: cached.value }] : [];
+        }));
+      }
+      const results = await Promise.allSettled(targets.map(async ({ mailboxId, path }) => ({
+        mailboxId,
+        page: await request<MessagePage>(path, manual ? { cache: "reload" } : undefined),
+      })));
+      if (!mounted || revision !== messageQueryRevision || mailboxScope !== scope || folder !== activeFolder) return;
+      const pages = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+      const failure = results.find((result) => result.status === "rejected");
+      const failureDetail = failure?.reason instanceof Error ? failure.reason.message : "Could not load messages.";
+      applyPages(pages);
+      if (!pages.length && !hasMessagePage) { mailboxStatus = failureDetail; mailboxState = "error"; }
       if (!cursor) recordInboxLoad(activeFolder, started, !failure);
       if (failure) {
         if (cursor) paginationError = `Could not load more messages from every mailbox. ${failureDetail}`;
@@ -498,11 +564,13 @@
       } else if (manual) refreshStatus = `${folderName} refreshed.`;
       else if (!cursor) refreshStatus = "";
     } finally {
-      loadingMore = false;
-      loading = false;
-      if (mounted && refreshPending && (document.visibilityState === "visible" || (refreshInBackground && folder === "inbox"))) {
-        refreshPending = false;
-        void loadMessages();
+      if (revision === messageQueryRevision) {
+        loadingMore = false;
+        loading = false;
+        if (mounted && refreshPending && (document.visibilityState === "visible" || (refreshInBackground && folder === "inbox"))) {
+          refreshPending = false;
+          void loadMessages();
+        }
       }
     }
   }
@@ -528,10 +596,7 @@
     const correctionRevision = categoryCorrections.snapshot();
     const view = categoryView;
     const revision = messageQueryRevision;
-    const params = new URLSearchParams({ limit: "30", folder: activeFolder, view: String(view) });
-    for (const id of queryLabels) params.append("label", id);
-    if (cursor) params.set("cursor", cursor);
-    const path = `/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages?${params}`;
+    const path = messagePagePath(mailboxId, activeFolder, view, { labels: queryLabels, category: nativeShortcut, cursor });
     function applyPage(result: MessagePage, taxonomyRevision: number, cached = false) {
       if (cursor && result.nextCursor === cursor) throw new Error("Could not advance to the next page.");
       const snapshot = applyCategorySnapshot(result.taxonomy, taxonomyRevision);
@@ -548,11 +613,7 @@
           ? categoryCorrections.merge(mailboxId, summary, correctionRevision, categorySnapshot.taxonomy!.version)
           : summary;
       });
-      if (selectedMailboxDetails?.provider === "microsoft") {
-        const known = new Set(availableLabels.map(({ id }) => id));
-        const discovered = [...new Set(loaded.flatMap((message) => message.labelIds ?? []))].filter((id) => !known.has(id));
-        if (discovered.length) observedLabels = [...observedLabels, ...discovered.map((id) => ({ id, name: id }))];
-      }
+      observeMessageLabels(mailboxId, loaded);
       const existing = new Map(messages.map((message) => [message.id, message]));
       const incoming = new Map(loaded.map((message) => [message.id, message]));
       function mergeSummary(previous: Message, summary: Message): Message {
@@ -629,11 +690,13 @@
       else if (!hasMessagePage) { mailboxStatus = message; mailboxState = "error"; }
       if (!cursor && (manual || hasMessagePage)) refreshStatus = `Could not refresh ${mailFolders[activeFolder].label.toLowerCase()}. ${message}`;
     } finally {
-      loadingMore = false;
-      loading = false;
-      if (mounted && refreshPending && (document.visibilityState === "visible" || (refreshInBackground && folder === "inbox"))) {
-        refreshPending = false;
-        void loadMessages();
+      if (revision === messageQueryRevision) {
+        loadingMore = false;
+        loading = false;
+        if (mounted && refreshPending && (document.visibilityState === "visible" || (refreshInBackground && folder === "inbox"))) {
+          refreshPending = false;
+          void loadMessages();
+        }
       }
     }
   }
@@ -647,7 +710,7 @@
       mounted = false;
       user = null;
       messages = [];
-      senderPhotos = {};
+      photoEntries = {};
       void goto("/");
     }
     window.addEventListener("mailbit-session-change", sessionChanged);
@@ -707,6 +770,20 @@
         const connected = visibleMailboxes.find(({ id }) => id === saved) ?? visibleMailboxes[0];
         if (connected) {
           selectedMailbox = connected.id;
+          try {
+            const saved = JSON.parse(localStorage.getItem(`mailbit:sidebar-labels:${user.id}`) ?? "null");
+            if (Array.isArray(saved)) sidebarLabelIds = saved.filter((key): key is string => typeof key === "string");
+            else {
+              const legacy = connectedMailboxes.flatMap(({ id }) => {
+                try {
+                  const { sidebar } = JSON.parse(localStorage.getItem(`mailbit:labels:${id}`) ?? "{}");
+                  return Array.isArray(sidebar) ? [sidebar.filter((label) => typeof label === "string").map((label) => JSON.stringify([id, label]))] : [];
+                } catch { return []; }
+              });
+              if (legacy.length) sidebarLabelIds = [...standardSidebarLabels().map(({ key }) => key), ...legacy.flat()];
+            }
+          } catch { /* Use all available sidebar labels. */ }
+          void loadSidebarLabels();
           loadLabelPreferences(connected.id);
           void loadCategoryViews();
           await Promise.all([loadMessages(), loadLabels(connected.id)]);
@@ -838,7 +915,7 @@
   const visibleEntries = $derived.by(() => {
     const result = entries.filter(({ message }) =>
       (mailFilter === "all" || message.unread === (mailFilter === "unread")) &&
-      (labelFilter.length === 0 || labelFilter.includes(message.category ?? "uncategorized")) &&
+      (shortcut || labelFilter.length === 0 || labelFilter.includes(message.category ?? "uncategorized")) &&
       (!attachmentsOnly || hasAttachments(message))
     );
     if (sortOrder === "oldest" || sortOrder === "newest") {
@@ -854,6 +931,17 @@
       result.sort((a, b) => a.message.subject.localeCompare(b.message.subject));
     }
     return result;
+  });
+
+  let groupingClock = $state(Date.now());
+  onMount(() => {
+    const refresh = () => { groupingClock = Date.now(); };
+    const timer = window.setInterval(refresh, 30_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
   });
 
   const visibleGroups = $derived.by(() => {
@@ -897,10 +985,16 @@
       : grouping === "label"
         ? [...Object.keys(sampleLabels), ...(showCategorySubgroups ? ["Unlabeled"] : [])]
         : ["Unread", "Read"];
+    const groupByTime = grouping === "time"
+      ? createTimeGrouper(new Date(groupingClock), timeZonePreference.timeZone)
+      : null;
+    const messageTimeGroups = groupByTime
+      ? new Map(visibleEntries.map(({ message }) => [message, groupByTime(message.receivedAt)]))
+      : null;
     return labels.map((name) => ({
       name,
       entries: visibleEntries.filter(({ message }) => {
-        if (grouping === "time") return timeGroup(message.receivedAt) === name;
+        if (messageTimeGroups) return messageTimeGroups.get(message) === name;
         if (grouping === "label") return (message.label ?? "Unlabeled") === name;
         return message.unread === (name === "Unread");
       }),
@@ -960,17 +1054,20 @@
   let readerRequest = 0;
   let markReadTimer: ReturnType<typeof setTimeout> | undefined;
   const activeMessage = $derived(messages.find((message) => message.id === focusedMessage));
-  const activeMessageId = $derived(activeMessage?.id);
   const categoryError = $derived(focusedMessage ? categoryErrors[JSON.stringify([selectedMailbox, focusedMessage, categoryView])] ?? "" : "");
   const mailboxDetails = (message: Message) => mailboxes.find(({ id }) => id === mailboxOf(message));
-  let senderPhotos = $state<Record<string, string | null>>({});
+  let photoEntries = $state<Record<string, { photo: string | null; expires: number }>>({});
+  let photoRetry = $state(0);
   let senderPhotoMailbox = $state("");
+  const photoKey = (message: Message) => senderPhotoKeys(mailboxOf(message), message.id, message.senderEmail).key;
+  const senderPhotos = $derived(Object.fromEntries(visibleEntries.map(({ message }) =>
+    [message.id, photoEntries[photoKey(message)]?.photo ?? null])));
   function supportsSenderPhoto(message: Message) {
     const provider = mailboxDetails(message)?.provider;
     return provider === "microsoft" || provider === "google";
   }
   const activeSenderPhoto = $derived(
-    activeMessage && activeMessageId && supportsSenderPhoto(activeMessage) ? senderPhotos[activeMessageId] ?? null : null
+    activeMessage && supportsSenderPhoto(activeMessage) ? photoEntries[photoKey(activeMessage)]?.photo ?? null : null
   );
   const activePosition = $derived(navigationEntries.findIndex(({ message }) => message.id === focusedMessage));
   let mailViewerRef: { focusSubject: () => void } | undefined = $state();
@@ -979,12 +1076,22 @@
     const scope = mailboxScope;
     if (senderPhotoMailbox === scope) return;
     senderPhotoMailbox = scope;
-    senderPhotos = {};
+    photoEntries = {};
+  });
+
+  $effect(() => {
+    const now = photoRetry || Date.now();
+    const next = Object.values(photoEntries).reduce((earliest, { expires }) =>
+      expires > now ? Math.min(earliest, expires) : earliest, Infinity);
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => photoRetry = Date.now(), Math.max(0, next - Date.now()));
+    return () => clearTimeout(timer);
   });
 
   $effect(() => {
     const scope = mailboxScope;
     if (!scope || uiSettings.mailListAvatars === "never") return;
+    const now = Math.max(photoRetry, Date.now());
 
     const messagesById = new Map(visibleEntries.map(({ message }) => [message.id, message]));
     const readerMessage = activeMessage;
@@ -996,14 +1103,18 @@
 
     async function loadOne(message: Message) {
       const { id, senderEmail } = message;
-      if (!supportsSenderPhoto(message) || id in senderPhotos) return;
+      const key = photoKey(message);
+      if (!supportsSenderPhoto(message) || (untrack(() => photoEntries[key]?.expires) ?? 0) > now) return;
       const mailboxId = mailboxOf(message);
+      const remember = (photo: string | null, expires: number) => {
+        if (active && mounted && mailboxScope === scope) photoEntries[key] = { photo, expires };
+      };
       try {
         const cached = peekSenderPhoto(mailboxId, id, senderEmail);
         const { photo } = cached?.value ?? await requestSenderPhoto(mailboxId, id, senderEmail, controller.signal);
-        if (active && mounted && mailboxScope === scope) senderPhotos[id] = photo;
+        remember(photo, (cached?.savedAt ?? Date.now()) + (photo ? senderPhotoMaxAge : 30_000));
       } catch {
-        // Keep the initials fallback and let later visits retry.
+        remember(untrack(() => photoEntries[key]?.photo) ?? null, Date.now() + 30_000);
       }
     }
 
@@ -1061,16 +1172,65 @@
       ?? document.querySelector<HTMLElement>('[data-mail-list]'));
   }
 
-  async function loadLabels(mailboxId = selectedMailbox) {
-    if (!mailboxId) {
-      labels = [];
-      return;
+  function observeMessageLabels(mailboxId: string, page: { labelIds?: string[] }[]) {
+    if (mailboxes.find(({ id }) => id === mailboxId)?.provider !== "microsoft") return;
+    const previous = observedLabelsByMailbox[mailboxId] ?? [];
+    const known = new Set(previous.map(({ id }) => id));
+    const discovered = [...new Set(page.flatMap((message) => message.labelIds ?? []))].filter((id) => !known.has(id));
+    if (discovered.length) observedLabelsByMailbox = {
+      ...observedLabelsByMailbox,
+      [mailboxId]: [...previous, ...discovered.map((id) => ({ id, name: id }))],
+    };
+  }
+
+  async function loadSidebarLabels(reload = false) {
+    const revision = ++sidebarRequest;
+    sidebarLoading = true;
+    sidebarError = "";
+    const targets = connectedMailboxes.map(({ id }) => id);
+    const results = await Promise.allSettled(targets.map(async (id) => {
+      const result = await request<{ labels: MailLabel[] }>(
+        `/v1/mailboxes/${encodeURIComponent(id)}/labels`, reload ? { cache: "reload" } : undefined,
+      );
+      return { id, labels: result.labels };
+    }));
+    if (!mounted || sidebarRequest !== revision) return;
+    const previousKeys = sidebarOptions.map(({ key }) => key);
+    const selectNew = labelEditor === "sidebar" && sidebarLabelIds === null &&
+      draftLabelIds.length === previousKeys.length && previousKeys.every((key) => draftLabelIds.includes(key));
+    for (const result of results) {
+      if (result.status === "rejected") {
+        sidebarError = "Could not load labels from every mailbox.";
+        continue;
+      }
+      const { id, labels: found } = result.value;
+      labelsByMailbox = { ...labelsByMailbox, [id]: found };
+      if (id === selectedMailbox) labels = found;
     }
+    if (selectNew && labelEditor === "sidebar") draftLabelIds = sidebarOptions.map(({ key }) => key);
+    sidebarLoading = false;
+  }
+
+  async function loadLabels(mailboxId = selectedMailbox, reload = false) {
+    if (!mailboxId) return;
+    const revision = ++labelRequest;
+    labelsLoading = true;
+    labelsError = "";
+    const current = () => mounted && selectedMailbox === mailboxId && labelRequest === revision;
     try {
-      const result = await request<{ labels: MailLabel[] }>(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/labels`);
-      if (mounted && selectedMailbox === mailboxId) labels = result.labels;
-    } catch {
-      if (mounted && selectedMailbox === mailboxId) labels = [];
+      const result = await request<{ labels: MailLabel[] }>(
+        `/v1/mailboxes/${encodeURIComponent(mailboxId)}/labels`, reload ? { cache: "reload" } : undefined,
+      );
+      if (!current()) return;
+      const selectDefaults = labelEditor === "sidebar" && sidebarLabelIds === null &&
+        availableLabels.length === 0 && draftLabelIds.length === 0;
+      labels = result.labels;
+      labelsByMailbox = { ...labelsByMailbox, [mailboxId]: result.labels };
+      if (selectDefaults) draftLabelIds = availableLabels.map(({ id }) => id);
+    } catch (error) {
+      if (current()) labelsError = error instanceof Error ? error.message : "Could not load labels.";
+    } finally {
+      if (current()) labelsLoading = false;
     }
   }
 
@@ -1384,7 +1544,7 @@
   ];
   let foldersOpen = $state(true);
   let overlayItem = $state<string | null>(null);
-  type ComposeDraftState = { key: string; to: string; subject: string; body: string; draftId?: string; mailboxId?: string };
+  type ComposeDraftState = { key: string; to: string; subject: string; body: string; draftId?: string; mailboxId?: string; forwardMessageId?: string };
   const composeSenders = $derived(mailboxes.flatMap((mailbox) =>
     mailbox.connected && mailbox.canSend && mailbox.email ? [{ id: mailbox.id, email: mailbox.email }] : [],
   ));
@@ -1436,11 +1596,11 @@
     composeOrigin = null;
   }
 
-  function openCompose(draft?: { to?: string; subject?: string; body?: string }) {
+  function openCompose(draft?: { to?: string; subject?: string; body?: string; forwardMessageId?: string; mailboxId?: string }) {
     if (overlayItem === "Compose") return;
     composeOrigin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (composeOrigin === document.body) composeOrigin = null;
-    const sender = composeSenders.find(({ id }) => id === selectedMailbox) ?? composeSenders[0];
+    const sender = composeSenders.find(({ id }) => id === (draft?.mailboxId ?? selectedMailbox)) ?? (draft?.mailboxId ? undefined : composeSenders[0]);
     if (!draft) {
       if (composeDraft.key !== "compose") {
         composeDraft = { key: "compose", mailboxId: sender?.id, to: "", subject: "", body: "" };
@@ -1456,6 +1616,7 @@
       to: draft?.to ?? "",
       subject: draft?.subject ?? "",
       body: draft?.body ?? "",
+      forwardMessageId: draft?.forwardMessageId,
     };
     overlayItem = "Compose";
   }
@@ -1478,7 +1639,12 @@
   function openForward() {
     const message = activeMessage;
     if (!message) return;
-    openCompose(buildForwardDraft(message, plainMessageText(message)));
+    if (!composeSenders.some(({ id }) => id === mailboxOf(message))) return;
+    openCompose({
+      mailboxId: mailboxOf(message),
+      ...buildForwardDraft(message, plainMessageText(message)),
+      forwardMessageId: message.hasAttachments ? message.id : undefined,
+    });
   }
 
   async function composeFromRow(index: number, action: "reply" | "forward") {
@@ -1796,6 +1962,7 @@
 
 {#snippet mailList()}
   <MailList
+    mailboxId={selectedMailbox}
     {visibleEntries}
     {navigationEntries}
     {groupKey}
@@ -1816,7 +1983,7 @@
     {hasFilters}
     {nextCursor}
     {paginationError}
-    sparsePagination={queryLabels.length > 0}
+    sparsePagination={queryLabels.length > 0 || Boolean(nativeShortcut)}
     {loadingMore}
     paginationPaused={loading && !loadingMore}
     onclearfilters={clearFilters}
@@ -1960,13 +2127,31 @@
       {#if selectedMailbox}
         <Sidebar.Group class="p-0 pt-5">
           <Sidebar.GroupLabel class={desktopSidebarLabelClass}>Labels</Sidebar.GroupLabel>
-          <Sidebar.GroupAction class="top-6 right-1" aria-label="Customize sidebar labels" title="Customize sidebar labels" onclick={() => editLabelPreferences("sidebar")}><Ellipsis /></Sidebar.GroupAction>
+          <Popover.Root open={labelEditor === "sidebar"} onOpenChange={(open) => {
+            if (open) editLabelPreferences("sidebar");
+            else if (labelEditor === "sidebar") labelEditor = null;
+          }}>
+            <Popover.Trigger>
+              {#snippet child({ props })}
+                <Sidebar.GroupAction {...props} class="top-6 right-1" aria-label="Customize sidebar labels" title="Customize sidebar labels"><Ellipsis /></Sidebar.GroupAction>
+              {/snippet}
+            </Popover.Trigger>
+            <Popover.Content side="right" align="start" sideOffset={8} class="grid w-72 gap-3 p-3" aria-label="Customize sidebar labels">
+              <p class="text-sm font-medium">Sidebar labels</p>
+              {@render labelChecklist()}
+              {@render labelEditorActions()}
+            </Popover.Content>
+          </Popover.Root>
           <Sidebar.GroupContent>
             <Sidebar.Menu aria-label="Label shortcuts" class="gap-0">
-              {#each sidebarLabels as label (label.id)}
+              {#each sidebarLabels as label (label.key)}
                 <Sidebar.MenuItem>
-                  <Sidebar.MenuButton class={desktopSidebarRowClass} isActive={shortcut?.id === label.id && isMailView} aria-pressed={shortcut?.id === label.id && isMailView} onclick={() => selectLabelShortcut(label)}>
-                    <Tag /><span class="truncate">{label.name}</span>
+                  <Sidebar.MenuButton class={desktopSidebarRowClass} isActive={shortcut?.key === label.key && isMailView} aria-pressed={shortcut?.key === label.key && isMailView} title={`${label.name} · ${label.source}`} onclick={() => selectLabelShortcut(label)}>
+                    <Tag class={!label.mailboxId ? categoryColor(categoryDefinitions.findIndex(({ id }) => id === label.id))?.ink : undefined} />
+                    <span class="min-w-0 flex-1 truncate">{label.name}</span>
+                    {#if sidebarLabels.some((other) => other.key !== label.key && other.name === label.name)}
+                      <span class="max-w-24 truncate text-xs text-muted-foreground">{label.source}</span>
+                    {/if}
                   </Sidebar.MenuButton>
                 </Sidebar.MenuItem>
               {/each}
@@ -2136,6 +2321,7 @@
             canSave={sender?.connected && sender.canModify}
             slot={composeDraft.key}
             draftId={composeDraft.draftId}
+            forwardMessageId={composeDraft.forwardMessageId}
             fromLabel={sender?.email ?? ""}
             fromOptions={composeSenders}
             onfromchange={(mailboxId, fields) => {
@@ -2179,45 +2365,78 @@
   {/key}
 {/if}
 
-<Dialog.Root open={labelEditor !== null} onOpenChange={(open) => { if (!open) labelEditor = null; }}>
+<Dialog.Root open={labelEditor === "view"} onOpenChange={(open) => { if (!open && labelEditor === "view") labelEditor = null; }}>
   <Dialog.Content>
     <Dialog.Header>
-      <Dialog.Title>{labelEditor === "sidebar" ? "Customize sidebar labels" : "Edit view labels"}</Dialog.Title>
+      <Dialog.Title>Edit view labels</Dialog.Title>
       <Dialog.Description>
-        {#if labelEditor === "sidebar"}
-          Choose and reorder the label shortcuts in your sidebar.
-        {:else}
-          Show inbox mail with any selected label. With none selected, {categoryView === 1 ? "Standard" : selectedView ? viewName(selectedView) : "this view"} shows the full inbox.
-        {/if}
+        Show inbox mail with any selected label. With none selected, {categoryView === 1 ? "Standard" : selectedView ? viewName(selectedView) : "this view"} shows the full inbox.
       </Dialog.Description>
     </Dialog.Header>
-    {#if editorLabelIds.length}
-      <ul class="max-h-64 space-y-1 overflow-y-auto">
-        {#each editorLabelIds as id (id)}
-          {@const name = availableLabels.find((label) => label.id === id)?.name ?? id}
-          {@const position = draftLabelIds.indexOf(id)}
-          <li class="flex min-h-8 items-center gap-1">
-            <label class="flex min-w-0 flex-1 items-center gap-2 text-sm">
-              <input type="checkbox" checked={position >= 0} disabled={labelEditor === "view" && position < 0 && draftLabelIds.length >= 50}
-                onchange={() => draftLabelIds = position >= 0 ? draftLabelIds.filter((value) => value !== id) : [...draftLabelIds, id]} />
-              <span class="truncate">{name}</span>
-            </label>
-            {#if labelEditor === "sidebar" && position >= 0}
-              <Button variant="ghost" size="icon-sm" disabled={position === 0} aria-label={`Move ${name} up`} onclick={() => moveSidebarLabel(id, -1)}><ArrowUp /></Button>
-              <Button variant="ghost" size="icon-sm" disabled={position === draftLabelIds.length - 1} aria-label={`Move ${name} down`} onclick={() => moveSidebarLabel(id, 1)}><ArrowDown /></Button>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    {:else}
-      <p class="text-sm text-muted-foreground">No labels available for this mailbox.</p>
-    {/if}
+    {@render labelChecklist()}
     <Dialog.Footer>
-      <Button variant="outline" onclick={() => labelEditor = null}>Cancel</Button>
-      <Button onclick={saveLabelPreferences}>Save</Button>
+      {@render labelEditorActions()}
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
+
+{#snippet labelChecklist()}
+    {@const editorError = labelEditor === "sidebar" ? sidebarError : labelsError}
+    {@const editorLoading = labelEditor === "sidebar" ? sidebarLoading : labelsLoading}
+    {#if editorError}
+      <div class="flex items-center justify-between gap-2">
+        <p role="status" class="text-sm text-muted-foreground">{editorError}</p>
+        <Button variant="outline" size="sm" onclick={() => labelEditor === "sidebar" ? void loadSidebarLabels(true) : void loadLabels(selectedMailbox, true)}>Retry</Button>
+      </div>
+    {/if}
+    {#if editorLabelIds.length}
+      <Item.Group class="max-h-64 overflow-y-auto rounded-xl bg-card ring-1 ring-foreground/10">
+        {#each editorLabelIds as id, index (id)}
+          {@const option = labelEditor === "sidebar" ? sidebarOptions.find((label) => label.key === id) : availableLabels.find((label) => label.id === id)}
+          {@const name = option?.name ?? "Unavailable label"}
+          {@const position = draftLabelIds.indexOf(id)}
+          {@const source = option && "source" in option ? option.source : undefined}
+          {@const checkboxId = `label-preference-${encodeURIComponent(id)}`}
+          {#if index > 0}<Item.Separator />{/if}
+          <Item.Root size="sm" role="listitem" class="rounded-none">
+            <Item.Content class="min-w-0">
+              <Item.Title class="max-w-full">
+                <label for={checkboxId} class="min-w-0 cursor-pointer">
+                  {#if option && id.startsWith("mailbit:") && labelEditor === "sidebar"}
+                    <MessageCategoryBadge category={option.id} categories={categoryDefinitions} fallback={name} />
+                  {:else}
+                    <Badge variant="outline" class="max-w-full"><span class="truncate">{name}</span></Badge>
+                  {/if}
+                </label>
+              </Item.Title>
+              {#if source}<Item.Description id={`${checkboxId}-source`} class="truncate">{source}</Item.Description>{/if}
+            </Item.Content>
+            <Item.Actions>
+              {#if labelEditor === "sidebar" && position >= 0}
+                <Button variant="ghost" size="icon-sm" disabled={position === 0} aria-label={`Move ${name} up`} onclick={() => moveSidebarLabel(id, -1)}><ArrowUp /></Button>
+                <Button variant="ghost" size="icon-sm" disabled={position === draftLabelIds.length - 1} aria-label={`Move ${name} down`} onclick={() => moveSidebarLabel(id, 1)}><ArrowDown /></Button>
+              {/if}
+              <Checkbox id={checkboxId} aria-describedby={source ? `${checkboxId}-source` : undefined}
+                checked={position >= 0} disabled={labelEditor === "view" && position < 0 && draftLabelIds.length >= 50}
+                onCheckedChange={(checked) => draftLabelIds = checked ? [...draftLabelIds, id] : draftLabelIds.filter((value) => value !== id)} />
+            </Item.Actions>
+          </Item.Root>
+        {/each}
+      </Item.Group>
+    {:else if editorLoading}
+      <p role="status" class="text-sm text-muted-foreground">Loading labels…</p>
+    {:else if !editorError}
+      <p class="text-sm text-muted-foreground">No labels available for this mailbox.</p>
+    {/if}
+{/snippet}
+
+{#snippet labelEditorActions()}
+  {@const unavailable = labelEditor === "sidebar" ? sidebarLoading || Boolean(sidebarError) : labelsLoading || Boolean(labelsError)}
+  <div class="flex justify-end gap-2">
+    <Button size="sm" variant="outline" onclick={() => labelEditor = null}>Cancel</Button>
+    <Button size="sm" disabled={!editorLabelIds.length && unavailable} onclick={saveLabelPreferences}>Save</Button>
+  </div>
+{/snippet}
 
 <Dialog.Root open={viewToDelete !== null} onOpenChange={(open) => { if (!open && !deletingView) viewToDelete = null; }}>
   <Dialog.Content showCloseButton={!deletingView}>

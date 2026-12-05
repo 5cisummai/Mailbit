@@ -1,9 +1,9 @@
+mod attachment_save;
 #[cfg(target_os = "macos")]
 mod macos;
 mod telemetry;
 
 use tauri_plugin_dialog::DialogExt;
-#[cfg(target_os = "windows")]
 use tauri::Manager;
 #[cfg(target_os = "windows")]
 use tauri::{
@@ -121,7 +121,15 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(telemetry::Telemetry::default())
-        .invoke_handler(tauri::generate_handler![system_fonts, session_credentials, save_account_export, take_mailto_links, update_inbox_indicator, telemetry::analytics_preference, telemetry::set_analytics_preference, telemetry::record_desktop_active, telemetry::record_mail_feature, telemetry::record_mailbox_connection, telemetry::record_first_inbox_load]);
+        .manage(attachment_save::AttachmentSaves::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                attachment_save::cancel_window_saves(
+                    &window.state::<attachment_save::AttachmentSaves>(), window.label()
+                );
+            }
+        })
+        .invoke_handler(tauri::generate_handler![attachment_save::begin_attachment_save, attachment_save::write_attachment_chunk, attachment_save::finish_attachment_save, system_fonts, session_credentials, save_account_export, take_mailto_links, update_inbox_indicator, telemetry::analytics_preference, telemetry::set_analytics_preference, telemetry::record_desktop_active, telemetry::record_mail_feature, telemetry::record_mailbox_connection, telemetry::record_first_inbox_load]);
 
     #[cfg(target_os = "windows")]
     let builder = builder

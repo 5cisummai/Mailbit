@@ -1,3 +1,4 @@
+import { fromDate } from "@internationalized/date";
 import { categoryDefinitions, type CategoryDefinition } from "../../settings/categorization";
 
 export const sampleLabels = {
@@ -93,34 +94,35 @@ export function listCorrespondent(message: Pick<Message, "sender" | "senderEmail
   return { label: message.sender, email: message.senderEmail ?? null };
 }
 
-const now = new Date();
-const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-
-function daysFrom(date: Date, offset: number) {
-  const result = new Date(date);
-  result.setDate(result.getDate() + offset);
-  return result;
-}
-
-const thisWeek = daysFrom(today, -((today.getDay() + 6) % 7));
-const lastWeek = daysFrom(thisWeek, -7);
-const thisMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-
 export const timeGroups = ["Today", "This week", "Last week", "Earlier this month", "Last month", "Earlier"];
 
-export function timeGroup(receivedAt: Date) {
-  if (receivedAt >= today) return "Today";
-  if (receivedAt >= thisWeek) return "This week";
-  if (receivedAt >= lastWeek) return "Last week";
-  if (receivedAt >= thisMonth) return "Earlier this month";
-  if (receivedAt >= lastMonth) return "Last month";
-  return "Earlier";
+export function createTimeGrouper(now: Date, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  const current = fromDate(now, timeZone);
+  // Use UTC for calendar arithmetic after extracting the date in the selected zone.
+  const today = new Date(Date.UTC(current.year, current.month - 1, current.day));
+  const thisWeek = new Date(today);
+  thisWeek.setUTCDate(today.getUTCDate() - ((today.getUTCDay() + 6) % 7));
+  const lastWeek = new Date(thisWeek);
+  lastWeek.setUTCDate(thisWeek.getUTCDate() - 7);
+  const thisMonth = Date.UTC(current.year, current.month - 1, 1);
+  const lastMonth = Date.UTC(current.year, current.month - 2, 1);
+
+  return (receivedAt: Date) => {
+    const date = fromDate(receivedAt, timeZone);
+    const day = Date.UTC(date.year, date.month - 1, date.day);
+    if (day >= today.getTime()) return "Today";
+    if (day >= thisWeek.getTime()) return "This week";
+    if (day >= lastWeek.getTime()) return "Last week";
+    if (day >= thisMonth) return "Earlier this month";
+    if (day >= lastMonth) return "Last month";
+    return "Earlier";
+  };
 }
 
-export function formatReceived(receivedAt: Date) {
-  return new Intl.DateTimeFormat(undefined, receivedAt >= today
-    ? { hour: "numeric", minute: "2-digit" }
-    : { month: "short", day: "numeric" }
+export function formatReceived(receivedAt: Date, timeZone?: string) {
+  const group = createTimeGrouper(new Date(), timeZone)(receivedAt);
+  return new Intl.DateTimeFormat(undefined, group === "Today"
+    ? { timeZone, hour: "numeric", minute: "2-digit" }
+    : { timeZone, month: "short", day: "numeric" }
   ).format(receivedAt);
 }

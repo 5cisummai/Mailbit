@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ClientCache } from "./client-cache";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
-const apiUrl = (import.meta.env.VITE_API_URL || "http://localhost:3000").replace(/\/$/, "");
+export const apiUrl = (import.meta.env.VITE_API_URL || "http://localhost:3000").replace(/\/$/, "");
 export const apiOrigin = new URL(apiUrl).origin;
 const tokenKey = "mailbit.session";
 
@@ -54,9 +54,18 @@ export class ApiError extends Error {
 const minute = 60_000;
 let cache = new ClientCache();
 let cacheToken: string | null = null;
+const attachmentBytes = new ClientCache((key, value) => 2 * key.length + (value as Blob).size, 8 * 1024 * 1024);
+let attachmentLifetime = new AbortController();
+
+function clearAttachmentBytes() {
+  attachmentLifetime.abort();
+  attachmentLifetime = new AbortController();
+  attachmentBytes.invalidate(() => true);
+}
 
 function sessionCache(token = getSessionToken()) {
   if (token !== cacheToken) {
+    clearAttachmentBytes();
     cache.invalidate(() => true);
     cache = new ClientCache();
     cacheToken = token;
@@ -65,8 +74,9 @@ function sessionCache(token = getSessionToken()) {
 }
 
 function freshness(path: string) {
+  if (/^\/v1\/mailboxes\/[^/]+\/messages\/[^/]+\/attachments$/.test(path)) return 5 * minute;
   if (path === "/api/auth/get-session" || path === "/v1/mailboxes") return 5 * minute;
-  if (/^\/v1\/mailboxes\/[^/]+\/messages\/[^/]+\/sender-photo$/.test(path)) return 30 * minute;
+  if (/^\/v1\/mailboxes\/[^/]+\/messages\/[^/]+\/sender-photo$/.test(path)) return senderPhotoMaxAge;
   if (/^\/v1\/mailboxes\/[^/]+\/messages\/[^/?]+\?view=/.test(path)) return Infinity;
   if (/^\/v1\/mailboxes\/[^/]+\/messages\?/.test(path)) {
     const query = new URLSearchParams(path.slice(path.indexOf("?") + 1));
@@ -82,6 +92,7 @@ export function peekRequest<T>(path: string, maxAge = freshness(path)) {
 
 export function invalidateMailboxAccounts() {
   sessionCache();
+  clearAttachmentBytes();
   cache.invalidate((key) => key === "/v1/mailboxes" || key.startsWith("/v1/mailboxes/"));
 }
 
@@ -89,6 +100,11 @@ function invalidateAfterWrite(path: string, method: string, body: RequestInit["b
   const match = /^(\/v1\/mailboxes\/[^/]+)\/(messages|drafts|categorization)(?:\/|$)/.exec(path);
   if (!match || !["POST", "PUT", "PATCH", "DELETE"].includes(method) || path.split("?", 1)[0]?.endsWith("/batch-get") || path.endsWith("/propose")) return;
   const [, mailbox, resource] = match;
+  if (resource === "drafts") {
+    const draftId = path.slice(`${mailbox}/drafts/`.length).split(/[/?]/, 1)[0];
+    if (draftId) attachmentBytes.invalidate((key) => key.startsWith(`${mailbox}/messages/${draftId}/attachments/`));
+    cache.invalidate((key) => key.startsWith(mailbox + "/messages/") && key.endsWith("/attachments"));
+  }
   const messagePath = path.replace(/\/category$/, "");
   if (resource === "messages" && method === "PATCH" && typeof body === "string") {
     const { action } = JSON.parse(body);
@@ -112,7 +128,9 @@ function invalidateAfterWrite(path: string, method: string, body: RequestInit["b
   );
 }
 
-function senderPhotoKeys(mailboxId: string, messageId: string, senderEmail?: string | null) {
+export const senderPhotoMaxAge = 5 * minute;
+
+export function senderPhotoKeys(mailboxId: string, messageId: string, senderEmail?: string | null) {
   const mailbox = `/v1/mailboxes/${encodeURIComponent(mailboxId)}`;
   const path = `${mailbox}/messages/${encodeURIComponent(messageId)}/sender-photo`;
   const address = senderEmail?.trim().toLowerCase();
@@ -133,6 +151,35 @@ export function request<T>(path: string, options: RequestInit = {}): Promise<T> 
   return cachedRequest<T>(path, options, path);
 }
 
+export async function readAttachmentBytes(
+  key: string, maxBytes: number, load: (token: string, signal: AbortSignal) => Promise<Blob>, signal?: AbortSignal,
+) {
+  const token = sessionCache();
+  if (!token) throw new Error("Sign in again to download attachments.");
+  const lifetime = attachmentLifetime.signal;
+  const consumer = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
+  consumer.throwIfAborted();
+  const result = await waitForConsumer(attachmentBytes.read(key, 5 * minute, async () => {
+    lifetime.throwIfAborted();
+    const blob = await load(token, AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]));
+    lifetime.throwIfAborted();
+    if (getSessionToken() !== token) throw new Error("Your session changed. Try again.");
+    return blob;
+  }, (blob) => blob.size <= maxBytes), consumer);
+  consumer.throwIfAborted();
+  if (getSessionToken() !== token) throw new Error("Your session changed. Try again.");
+  return result;
+}
+
+function waitForConsumer<T>(result: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    void result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 async function cachedRequest<T>(path: string, options: RequestInit, key: string, shouldStore?: (value: T) => boolean): Promise<T> {
   const token = sessionCache();
   const method = options.method?.toUpperCase() ?? "GET";
@@ -149,17 +196,13 @@ async function cachedRequest<T>(path: string, options: RequestInit, key: string,
   }, shouldStore);
   if (!signal) return result;
   // One consumer leaving the page must not cancel a request shared with another.
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    void result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
+  return waitForConsumer(result, signal);
 }
 
 async function sendRequest<T>(path: string, options: RequestInit, token: string | null): Promise<T> {
   const headers = new Headers(options.headers);
   if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
-  if (options.body) headers.set("Content-Type", "application/json");
+  if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
   let response: Response;
   try {
     response = await fetch(`${apiUrl}${path}`, { ...options, headers, cache: "no-store" });
@@ -170,6 +213,7 @@ async function sendRequest<T>(path: string, options: RequestInit, token: string 
   if (token !== getSessionToken()) throw new Error("Your session changed. Try again.");
   if (response.status === 401 || (path === "/api/auth/get-session" && !data?.user)) {
     cache.invalidate(() => true);
+    clearAttachmentBytes();
   }
   if (!response.ok) throw new ApiError(response.status, typeof data.message === "string" ? data.message : "The server could not complete your request.");
   if (path === "/api/auth/get-session" && !data?.user) return null as T;

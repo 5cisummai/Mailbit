@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { timeZonePreference } from "$lib/settings/time-zone.svelte";
   import { LinkPreview as HoverCard } from "bits-ui";
   import * as Collapsible from "$lib/components/ui/collapsible";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
@@ -10,6 +11,8 @@
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { privacySettings } from "$lib/settings/privacy.svelte";
   import { readingSettings, readingTextScale } from "$lib/settings/reading.svelte";
+  import { attachmentsPath } from "$lib/mail-attachments";
+  import MessageAttachments from "./MessageAttachments.svelte";
   import PlainMessageBody from "./PlainMessageBody.svelte";
   import EmailBody from "./EmailBody.svelte";
   import ReaderConversation from "./ReaderConversation.svelte";
@@ -104,7 +107,7 @@
   const plainBody = $derived.by(() => {
     if (!readingSettings.plainText || !message) return "";
     if (message.body != null) return message.body;
-    return message.html && typeof document !== "undefined" ? htmlToText(message.html) : message.preview;
+    return message.html && typeof document !== "undefined" ? htmlToText(message.html, true) : message.preview;
   });
 
   const snoozeOptions = [
@@ -366,7 +369,7 @@
                   <ChevronDown size={14} class="shrink-0" aria-hidden="true" />
                 </Collapsible.Trigger>
               </div>
-              <time class="shrink-0 pt-1 text-xs text-muted-foreground">{formatReceived(message.receivedAt)}</time>
+              <time class="shrink-0 pt-1 text-xs text-muted-foreground">{formatReceived(message.receivedAt, timeZonePreference.timeZone)}</time>
             </div>
             <Collapsible.Content>
               <dl class="mt-3 space-y-2 rounded-lg border p-3">
@@ -405,17 +408,15 @@
           <PlainMessageBody text={plainBody} {textScale} />
         {:else if message.html}
           {#key JSON.stringify([mailboxId, messageId, message.html, textScale, privacySettings.remoteImages])}
-            <EmailBody html={message.html} {textScale} autoLoadImages={privacySettings.remoteImages === "proxy"} />
+            <EmailBody attachmentPath={mailboxId && messageId ? attachmentsPath(mailboxId, messageId) : undefined} reusableAttachments={!isDrafts} html={message.html} {textScale} autoLoadImages={privacySettings.remoteImages === "proxy"} />
           {/key}
         {:else}
           <PlainMessageBody text={message.body ?? message.preview} {textScale} />
         {/if}
-        {#if message.attachments?.length}
-          <ul aria-label="Attachments" class="mt-4 flex flex-wrap gap-2">
-            {#each message.attachments as filename (filename)}
-              <li><Badge variant="outline"><Paperclip aria-hidden="true" />{filename}</Badge></li>
-            {/each}
-          </ul>
+        {#if mailboxId && messageId && message.hasAttachments}
+          {#key JSON.stringify([mailboxId, messageId])}
+            <MessageAttachments {mailboxId} {messageId} reusableAttachments={!isDrafts} />
+          {/key}
         {/if}
       </section>
       {#if readingSettings.conversationView && mailboxId && messageId && folder !== "drafts"}

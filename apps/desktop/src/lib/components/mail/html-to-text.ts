@@ -1,5 +1,7 @@
+import { emailLinkUrl } from "../../email-links";
+
 // A template keeps email markup inert: no scripts run and remote resources are not loaded.
-export function htmlToText(html: string): string {
+export function htmlToText(html: string, preserveLinks = false): string {
   const template = document.createElement("template");
   template.innerHTML = html;
   const blocks = new Set(["address", "article", "blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "p", "pre", "section", "table", "tr"]);
@@ -19,7 +21,12 @@ export function htmlToText(html: string): string {
       return;
     }
     if (blocks.has(tag) && text && !text.endsWith("\n")) text += "\n";
+    const start = text.length;
     for (const child of node.childNodes) visit(child);
+    if (preserveLinks && tag === "a" && node instanceof Element) {
+      const url = emailLinkUrl(node.getAttribute("href"));
+      if (url && emailLinkUrl(text.slice(start)) !== url) text += " (" + url + ")";
+    }
     if (blocks.has(tag) && text && !text.endsWith("\n")) text += "\n";
   }
 

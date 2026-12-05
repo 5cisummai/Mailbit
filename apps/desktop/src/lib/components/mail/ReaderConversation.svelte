@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { timeZonePreference } from "$lib/settings/time-zone.svelte";
   import { onMount } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { request } from "$lib/api";
@@ -8,12 +9,14 @@
   import { Button } from "$lib/components/ui/button";
   import { privacySettings } from "$lib/settings/privacy.svelte";
   import { readingSettings } from "$lib/settings/reading.svelte";
+  import { attachmentsPath } from "$lib/mail-attachments";
+  import MessageAttachments from "./MessageAttachments.svelte";
   import PlainMessageBody from "./PlainMessageBody.svelte";
   import EmailBody from "./EmailBody.svelte";
   import { htmlToText } from "./html-to-text";
 
   type RelatedMessage = { id: string; sender: string; subject: string; preview: string; receivedAt: string };
-  type Body = { body?: string; html?: string; preview?: string };
+  type Body = { hasAttachments?: boolean; body?: string; html?: string; preview?: string };
 
   let { mailboxId, messageId, textScale }: { mailboxId: string; messageId: string; textScale: number } = $props();
   const path = $derived(`/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages`);
@@ -53,7 +56,7 @@
                 <p class="min-w-0 flex-1 break-words font-semibold">{related.sender}</p>
                 {#if Number.isFinite(Date.parse(related.receivedAt))}
                   <time class="shrink-0 text-xs text-muted-foreground" datetime={related.receivedAt}>
-                    {formatReceived(new Date(related.receivedAt))}
+                    {formatReceived(new Date(related.receivedAt), timeZonePreference.timeZone)}
                   </time>
                 {/if}
               </div>
@@ -64,9 +67,12 @@
                   <p class="text-sm text-muted-foreground" role="status">Loading message…</p>
                 {:then { message }}
                   {#if message.html && !readingSettings.plainText}
-                    <EmailBody html={message.html} {textScale} autoLoadImages={privacySettings.remoteImages === "proxy"} />
+                    <EmailBody attachmentPath={attachmentsPath(mailboxId, related.id)} html={message.html} {textScale} autoLoadImages={privacySettings.remoteImages === "proxy"} />
                   {:else}
-                    <PlainMessageBody text={message.body ?? (message.html ? htmlToText(message.html) : message.preview ?? "")} {textScale} />
+                    <PlainMessageBody text={message.body ?? (message.html ? htmlToText(message.html, true) : message.preview ?? "")} {textScale} />
+                  {/if}
+                  {#if message.hasAttachments}
+                    <MessageAttachments {mailboxId} messageId={related.id} />
                   {/if}
                 {:catch}
                   <p class="mb-2 text-sm text-muted-foreground" role="status">Could not load this message.</p>

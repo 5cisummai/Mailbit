@@ -1,13 +1,13 @@
 <script lang="ts">
+  import { fetchAttachment, messageAttachments } from "$lib/mail-attachments";
   import { request } from "$lib/api";
   import { emailLinkUrl } from "$lib/email-links";
   import { fetchRemoteImage, remoteImageUrl } from "$lib/remote-images";
   import { X } from "@lucide/svelte";
-  import { isTauri } from "@tauri-apps/api/core";
-  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { openEmailLink } from "$lib/open-email-link";
   import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
-  let { html, textScale = 1, autoLoadImages = false }: { html: string; textScale?: number; autoLoadImages?: boolean } = $props();
+  let { html, textScale = 1, autoLoadImages = false, attachmentPath, reusableAttachments = true }: { html: string; textScale?: number; autoLoadImages?: boolean; attachmentPath?: string; reusableAttachments?: boolean } = $props();
   let count = $state(0);
   let status = $state<"blocked" | "loading" | "complete" | "failed">("blocked");
   let dismissed = $state(false);
@@ -19,7 +19,7 @@
     <meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
     <style>:root { color-scheme: light dark; } body { margin: 0; font: 14px/1.6 system-ui, sans-serif; overflow-wrap: anywhere; zoom: ${textScale}; } h2:first-child { margin-top: 0; } a[role="link"] { color: #2563eb; text-decoration: underline; cursor: pointer; }</style>
-    </head><body style="display: flow-root !important"></body></html>`;
+    </head><body data-mailbit-message style="display: flow-root !important"></body></html>`;
   }
 
   function renderEmail(frame: HTMLIFrameElement) {
@@ -30,7 +30,7 @@
 
     function loadEmail() {
       const doc = frame.contentDocument;
-      if (doc?.URL !== "about:srcdoc") return;
+      if (!doc?.body?.hasAttribute("data-mailbit-message")) return;
       frame.removeEventListener("load", loadEmail);
       const body = doc.body;
       const template = doc.createElement("template");
@@ -42,6 +42,7 @@
 
       const targets = new SvelteMap<string, HTMLImageElement[]>();
       const links = new WeakMap<Element, string>();
+      const inline = new Map<string, HTMLImageElement[]>();
       for (const element of template.content.querySelectorAll("*")) {
         if (element.localName === "a" && element.namespaceURI === "http://www.w3.org/1999/xhtml") {
           const url = emailLinkUrl(element.getAttribute("href"));
@@ -49,7 +50,15 @@
         }
         if (element.localName === "img" && element.namespaceURI === "http://www.w3.org/1999/xhtml") {
           const image = element as HTMLImageElement;
-          const url = remoteImageUrl(image.getAttribute("src")?.trim());
+          const source = image.getAttribute("src")?.trim();
+          if (source && /^cid:/i.test(source)) {
+            let cid = source.slice(4);
+            try { cid = decodeURIComponent(cid); } catch { /* Keep the original ID. */ }
+            const images = inline.get(cid) ?? [];
+            images.push(image);
+            inline.set(cid, images);
+          }
+          const url = remoteImageUrl(source);
           if (url) {
             const targetsForUrl = targets.get(url.href) ?? [];
             targetsForUrl.push(image);
@@ -69,6 +78,23 @@
       }
       body.replaceChildren(template.content);
 
+      if (attachmentPath && inline.size) {
+        const path = attachmentPath;
+        void messageAttachments(path, lifetime.signal, reusableAttachments).then(async (attachments) => {
+          for (const file of attachments) {
+            const images = file.contentId ? inline.get(file.contentId) : undefined;
+            if (!images || file.kind !== "inline" || file.size > 10 * 1024 * 1024 ||
+              !/^image\/(?:png|jpeg|gif|webp|avif)$/i.test(file.mediaType)) continue;
+            const response = await fetchAttachment(path, file, lifetime.signal, reusableAttachments);
+            const bytes = await response.blob();
+            if (lifetime.signal.aborted || bytes.size > 10 * 1024 * 1024) return;
+            const url = URL.createObjectURL(bytes.slice(0, bytes.size, file.mediaType));
+            blobs.add(url);
+            for (const image of images) image.src = url;
+          }
+        }).catch(() => {});
+      }
+
       function activateLink(event: MouseEvent | KeyboardEvent) {
         if (event.type === "click" || event.type === "auxclick") event.preventDefault();
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -83,13 +109,9 @@
         } else if (event.type !== "click" || (event as MouseEvent).button !== 0) return;
         event.preventDefault();
         linkError = "";
-        if (isTauri()) {
-          void openUrl(destination).catch(() => {
-            if (!lifetime.signal.aborted) linkError = "Could not open link.";
-          });
-        } else {
-          window.open(destination, "_blank", "noopener,noreferrer");
-        }
+        void openEmailLink(destination).catch(() => {
+          if (!lifetime.signal.aborted) linkError = "Could not open link.";
+        });
       }
 
       const listenerOptions = { capture: true, signal: lifetime.signal };
@@ -101,6 +123,7 @@
       status = "blocked";
       dismissed = false;
       loadImages = async () => {
+        let loaded = 0;
         if (status === "loading" || status === "complete") return;
         status = "loading";
         const signal = lifetime.signal;
@@ -120,9 +143,10 @@
             if (!blob || signal.aborted) return;
             const src = URL.createObjectURL(blob);
             blobs.add(src);
+            loaded++;
             for (const image of targets.get(url) ?? []) image.src = src;
           }));
-          if (!signal.aborted) status = blobs.size === targets.size ? "complete" : "failed";
+          if (!signal.aborted) status = loaded === targets.size ? "complete" : "failed";
         } catch {
           if (!signal.aborted) status = "failed";
         }

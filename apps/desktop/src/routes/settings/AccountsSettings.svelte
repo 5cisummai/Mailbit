@@ -1,14 +1,16 @@
 <script lang="ts">
+  import { timeZonePreference, timeZones } from "$lib/settings/time-zone.svelte";
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
-  import { ChevronRight } from "@lucide/svelte";
+  import { Plus, RefreshCw } from "@lucide/svelte";
   import gmailIcon from "./gmail.svg";
   import outlookIcon from "./outlook.svg";
   import { apiOrigin, getSessionToken, invalidateMailboxAccounts, request } from "$lib/api";
   import { Button } from "$lib/components/ui/button";
   import * as Avatar from "$lib/components/ui/avatar";
   import * as Item from "$lib/components/ui/item";
+  import * as Select from "$lib/components/ui/select";
   import { authorizeProvider, loadAccounts, type Mailbox, type Provider } from "$lib/settings/accounts";
 
   type Profile = { name: string; email: string; image?: string | null };
@@ -35,6 +37,9 @@
   let error = $state("");
   let authorizing = $state(false);
   let activeProvider = $state<Provider>();
+  let activeMailboxId = $state<string>();
+  let checkingMailboxId = $state<string>();
+  let checkError = $state<{ id: string; message: string }>();
   let authorization: AbortController | undefined;
   const providers = [{ id: "google", name: "Gmail" }, { id: "microsoft", name: "Outlook" }] as const;
   let authorizationMessage = $state("");
@@ -58,6 +63,7 @@
   async function authorize(provider: Provider, mailboxId?: string) {
     if (authorizing) return;
     activeProvider = provider;
+    activeMailboxId = mailboxId;
     authorizing = true;
     authorizationError = false;
     authorizationMessage = "Complete authorization in your browser.";
@@ -75,8 +81,8 @@
       if (isTauri()) void invoke("record_mailbox_connection", { success: true }).catch(() => {});
       invalidateMailboxAccounts();
       if (lifetime.signal.aborted) return;
-      authorizationMessage = "Mailbox connected.";
-      await refresh();
+      authorizationMessage = "Authorization complete.";
+      await refresh(true);
     } catch (cause) {
       if (!lifetime.signal.aborted) {
         authorizationError = !controller.signal.aborted;
@@ -90,7 +96,26 @@
     }
   }
 
-  async function refresh() {
+  async function checkMailbox(id: string) {
+    if (checkingMailboxId || loading || authorizing) return;
+    checkingMailboxId = id;
+    checkError = undefined;
+    const token = getSessionToken();
+    const isCurrent = () => !lifetime.signal.aborted && token === getSessionToken();
+    try {
+      const { mailbox } = await request<{ mailbox: Mailbox }>(`/v1/mailboxes/${encodeURIComponent(id)}`, {
+        cache: "no-store",
+        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]),
+      });
+      if (isCurrent()) mailboxes = mailboxes.map((current) => current.id === id ? mailbox : current);
+    } catch (cause) {
+      if (isCurrent()) checkError = { id, message: cause instanceof Error ? cause.message : "Could not check this mailbox. Try again." };
+    } finally {
+      if (isCurrent()) checkingMailboxId = undefined;
+    }
+  }
+
+  async function refresh(reload = false) {
     const generation = ++refreshGeneration;
     const token = getSessionToken();
     const isCurrent = () => !lifetime.signal.aborted && generation === refreshGeneration && token === getSessionToken();
@@ -98,7 +123,7 @@
     error = "";
     try {
       const result = await loadAccounts(
-        request,
+        (path, options) => request(path, { ...options, cache: reload ? "reload" : options?.cache }),
         AbortSignal.any([lifetime.signal, AbortSignal.timeout(30_000)]),
       );
       if (isCurrent()) mailboxes = result;
@@ -138,68 +163,128 @@
         {#if !profileLoading}<Item.Actions><Button size="sm" variant="outline" onclick={loadProfile}>Retry</Button></Item.Actions>{/if}
       {/if}
     </Item.Root>
+    <Item.Root id="profile-time-zone" size="sm" role="listitem" class="rounded-none border-t">
+      <Item.Content>
+        <span id="profile-time-zone-label" class="text-sm font-medium">Time zone</span>
+        <Item.Description id="profile-time-zone-description">Controls inbox date groups and message times.</Item.Description>
+      </Item.Content>
+      <Item.Actions>
+        <Select.Root type="single" value={timeZonePreference.value} onValueChange={timeZonePreference.set}>
+          <Select.Trigger size="sm" class="max-w-52 justify-between" aria-labelledby="profile-time-zone-label" aria-describedby="profile-time-zone-description">
+            {timeZonePreference.value === "auto" ? "Auto (device time zone)" : timeZonePreference.value.replaceAll("_", " ")}
+          </Select.Trigger>
+          <Select.Content>
+            <Select.Item value="auto" label="Auto (device time zone)">Auto (device time zone)</Select.Item>
+            {#each timeZones as zone (zone)}
+              {@const label = zone.replaceAll("_", " ")}
+              <Select.Item value={zone} {label}>{label}</Select.Item>
+            {/each}
+          </Select.Content>
+        </Select.Root>
+      </Item.Actions>
+    </Item.Root>
   </Item.Group>
 </section>
 
-<section aria-labelledby="account-mailboxes-heading" class="flex flex-col gap-2">
-<h2 id="account-mailboxes-heading" class="text-sm font-medium text-muted-foreground">Mailboxes</h2>
-<Item.Group class="overflow-hidden rounded-xl bg-card text-card-foreground shadow-xs ring-1 ring-foreground/10">
-  {#each providers as provider, index (provider.id)}
-    {@const accounts = mailboxes.filter((mailbox) => mailbox.provider === provider.id)}
-    {@const connecting = authorizing && activeProvider === provider.id}
-    {@const failed = authorizationError && activeProvider === provider.id}
-    {@const status = connecting ? "Connecting…" : loading ? "Loading…" : failed ? "Couldn’t connect" : error ? "Unavailable" : accounts.some((mailbox) => mailbox.connected) ? "Connected" : accounts.length ? "Needs attention" : ""}
-    {#if index > 0}<Item.Separator />{/if}
-    <Item.Root size="sm" role="listitem" class="rounded-none">
-      <img src={provider.id === "google" ? gmailIcon : outlookIcon} alt="" class="size-5 shrink-0 object-contain" />
-      <Item.Content><Item.Title>{provider.name}</Item.Title></Item.Content>
-      <Item.Actions class="flex-wrap">
-        {#if status}
-          <span class="flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
-            <span class={["size-2 rounded-full", connecting || loading ? "bg-amber-500" : status === "Connected" ? "bg-green-500" : "bg-destructive"]} aria-hidden="true"></span>
-            {status}
-          </span>
-        {/if}
-        {#if connecting}
-          <Button size="sm" variant="ghost" onclick={() => authorization?.abort()}>Cancel</Button>
-        {:else if !loading && !error}
-          <Button size="sm" variant="ghost" disabled={authorizing} aria-label={accounts.length ? `Add ${provider.name} mailbox` : `Set up ${provider.name}`} onclick={() => authorize(provider.id)}>
-            {accounts.length ? "Add mailbox" : "Set up"} <ChevronRight />
-          </Button>
-        {/if}
-      </Item.Actions>
-    </Item.Root>
-    {#each accounts as mailbox (mailbox.id)}
-      <Item.Root size="sm" role="listitem" class="rounded-none pt-0 pl-12">
-        <Item.Content class="min-w-0">
-          <Item.Title class="break-all">{mailbox.email || "Email unavailable"}</Item.Title>
-          {#if mailbox.status === "unavailable"}
-            <Item.Description>Temporarily unavailable</Item.Description>
-          {:else if !mailbox.connected}
-            <Item.Description>Needs reconnecting</Item.Description>
-          {:else if !mailbox.canSend || !mailbox.canModify}
-            <Item.Description>Limited access</Item.Description>
-          {/if}
-        </Item.Content>
-        {#if mailbox.status !== "unavailable" && (!mailbox.connected || !mailbox.canSend || !mailbox.canModify)}
-          <Item.Actions><Button size="sm" variant="outline" disabled={loading || authorizing} onclick={() => authorize(provider.id, mailbox.id)}>Reconnect</Button></Item.Actions>
-        {/if}
-      </Item.Root>
-    {/each}
-    {#if activeProvider === provider.id && authorizationMessage}
-      <Item.Root size="sm" role="listitem" class="rounded-none pt-0 pl-12">
-        <Item.Content>
-          <p class={["text-sm text-muted-foreground", { "text-destructive": authorizationError }]} role={authorizationError ? "alert" : "status"}>{authorizationMessage}</p>
-        </Item.Content>
-      </Item.Root>
-    {/if}
-  {/each}
-  {#if error}
-    <Item.Separator />
-    <Item.Root size="sm" role="listitem" class="rounded-none">
-      <Item.Content><p class="text-sm text-destructive" role="alert">Could not load mailboxes.</p></Item.Content>
-      <Item.Actions><Button size="sm" variant="outline" onclick={refresh}>Retry</Button></Item.Actions>
-    </Item.Root>
+{#snippet authorizationFeedback()}
+  {#if authorizationMessage}
+    <div class={["flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-sm", authorizationError ? "border-destructive/25 bg-destructive/5 text-destructive" : "border-border bg-muted/50 text-muted-foreground"]}>
+      <p role={authorizationError ? "alert" : "status"}>{authorizationMessage}</p>
+      {#if authorizing}
+        <Button size="sm" variant="ghost" class="-my-1 shrink-0" onclick={() => authorization?.abort()}>Cancel</Button>
+      {:else if authorizationError && activeProvider}
+        <Button size="sm" variant="outline" class="-my-1 shrink-0" onclick={() => {
+          if (activeProvider) void authorize(activeProvider, activeMailboxId);
+        }}>Retry</Button>
+      {/if}
+    </div>
   {/if}
-</Item.Group>
+{/snippet}
+
+<section aria-labelledby="account-mailboxes-heading" class="flex flex-col gap-3">
+  <div class="flex items-center justify-between gap-3">
+    <h2 id="account-mailboxes-heading" class="text-sm font-medium text-muted-foreground">Mailboxes</h2>
+    <Button size="sm" variant="ghost" disabled={loading || authorizing || Boolean(checkingMailboxId)} onclick={() => refresh(true)}>
+      <RefreshCw class={loading ? "motion-safe:animate-spin" : ""} />{loading ? "Checking…" : "Check connections"}
+    </Button>
+  </div>
+
+  {#if error}
+    <div class="flex items-center justify-between gap-3 rounded-xl border border-destructive/25 bg-destructive/5 p-3">
+      <p role="alert" class="text-sm text-destructive">{error}</p>
+      <Button size="sm" variant="outline" onclick={() => refresh(true)}>Retry</Button>
+    </div>
+  {/if}
+
+  {#if loading && !mailboxes.length}
+    <p role="status" class="rounded-xl border border-border p-4 text-sm text-muted-foreground">Checking mailboxes…</p>
+  {:else if !error || mailboxes.length}
+    {#each providers as provider (provider.id)}
+      {@const accounts = mailboxes.filter((mailbox) => mailbox.provider === provider.id)}
+      {@const adding = activeProvider === provider.id && !activeMailboxId}
+      <section aria-label={provider.name} class="overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-xs">
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-muted/30 px-4 py-3">
+          <div class="flex items-center gap-2.5">
+            <img src={provider.id === "google" ? gmailIcon : outlookIcon} alt="" class="size-5 shrink-0 object-contain" />
+            <h3 class="text-sm font-semibold">{provider.name}</h3>
+          </div>
+          <Button size="sm" variant="outline" disabled={loading || authorizing || Boolean(checkingMailboxId)}
+            aria-label={`Add ${provider.name} mailbox`} onclick={() => authorize(provider.id)}>
+            <Plus /> Add mailbox
+          </Button>
+        </div>
+        {#if accounts.length}
+          <ul class="divide-y divide-border border-t border-border">
+            {#each accounts as mailbox (mailbox.id)}
+              {@const busy = (authorizing && activeMailboxId === mailbox.id) || checkingMailboxId === mailbox.id}
+              {@const limited = mailbox.connected && (!mailbox.canModify || !mailbox.canSend)}
+              {@const needsReconnect = mailbox.status === "needs_reconnect" || (!mailbox.connected && mailbox.status !== "unavailable")}
+              {@const unavailable = mailbox.status === "unavailable"}
+              {@const label = busy ? (authorizing ? "Authorizing…" : "Checking…") : needsReconnect ? "Reconnect required" : unavailable ? "Temporarily unavailable" : limited ? "Limited access" : "Connected"}
+              <li class="flex flex-col gap-3 px-4 pt-3 pb-4">
+                <div class="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                  <div class="min-w-0 space-y-1">
+                    <p class="break-all text-sm font-medium">{mailbox.email || "Email address unavailable"}</p>
+                    <span role="status" class={["inline-flex items-center gap-1.5 text-xs font-medium",
+                      busy ? "text-muted-foreground" : needsReconnect ? "text-destructive" : unavailable || limited ? "text-amber-800 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"]}>
+                      <span aria-hidden="true" class={["size-2 shrink-0 rounded-full",
+                        busy ? "bg-muted-foreground motion-safe:animate-pulse" : needsReconnect ? "bg-destructive" : unavailable || limited ? "bg-amber-500" : "bg-emerald-500"]}></span>
+                      {label}
+                    </span>
+                  </div>
+                  <div class="flex flex-wrap gap-1">
+                    {#if unavailable}
+                      <Button size="sm" variant="outline" disabled={loading || authorizing || Boolean(checkingMailboxId)} onclick={() => checkMailbox(mailbox.id)}>Retry connection</Button>
+                    {/if}
+                    <Button size="sm" variant={needsReconnect || limited ? "outline" : "ghost"} disabled={loading || authorizing || Boolean(checkingMailboxId)}
+                      aria-label={`${limited ? "Update access for" : "Reconnect"} ${mailbox.email || provider.name}`} onclick={() => authorize(provider.id, mailbox.id)}>
+                      {limited ? "Update access" : "Reconnect"}
+                    </Button>
+                  </div>
+                </div>
+                {#if needsReconnect}
+                  <p class="text-xs text-muted-foreground">Sign in again to restore access to this mailbox.</p>
+                {:else if unavailable}
+                  <p class="text-xs text-muted-foreground">Mailbit couldn’t reach this mailbox. Try checking the connection again.</p>
+                {:else if limited}
+                  <p class="text-xs text-muted-foreground">You can read mail. {mailbox.canSend ? "Mail changes and drafts need permission." : mailbox.canModify ? "Sending needs permission." : "Sending, mail changes, and drafts need permission."}</p>
+                {/if}
+                {#if checkError?.id === mailbox.id}
+                  <p role="alert" class="text-sm text-destructive">{checkError.message}</p>
+                {/if}
+                {#if activeProvider === provider.id && activeMailboxId === mailbox.id}
+                  {@render authorizationFeedback()}
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="border-t border-border px-4 py-3 text-sm text-muted-foreground">No {provider.name} mailboxes added.</p>
+        {/if}
+        {#if adding && authorizationMessage}
+          <div class="border-t border-border p-3">{@render authorizationFeedback()}</div>
+        {/if}
+      </section>
+    {/each}
+  {/if}
 </section>

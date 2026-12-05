@@ -15,7 +15,7 @@ export {
   formatReceived,
   hasAttachments,
   sampleLabels,
-  timeGroup,
+  createTimeGrouper,
   timeGroups,
   type MailLabel,
   type Message,

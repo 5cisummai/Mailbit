@@ -41,7 +41,7 @@
 <div class="relative grid min-h-screen place-items-center bg-background text-foreground">
   <div class="absolute inset-x-0 top-0 h-[60px] select-none" data-tauri-drag-region aria-hidden="true"></div>
   <main class="w-[min(290px,calc(100vw-48px))] text-center">
-    <h1 class="font-[Libre_Baskerville,Georgia,serif] text-[40px] font-normal tracking-[-0.055em]">mailbit</h1>
+    <h1 class="inline-flex items-center gap-3 font-[Libre_Baskerville,Georgia,serif] text-4xl font-normal leading-none tracking-tight"><span aria-hidden="true" class="size-12 shrink-0 bg-current [mask:url(/mailbit-mark.svg)_center/contain_no-repeat]"></span>Mailbit</h1>
     <div class="mt-10 grid gap-3">
       <Button variant="outline" class="h-11 rounded-full" disabled={busy} onclick={() => socialSignIn("microsoft")}>
         <svg viewBox="0 0 23 23" aria-hidden="true">

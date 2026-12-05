@@ -144,8 +144,8 @@
               {#if billing.plan === plan}
                 <span class="text-xs text-muted-foreground">Current plan</span>
               {:else if billing.plan === "free" && plan !== "free"}
-                <Button size="sm" variant="outline" disabled={!!action} onclick={() => openBilling(plan)}>
-                  {action === plan ? "Opening…" : `Choose ${details.name}`}
+                <Button size="sm" variant="outline" disabled>
+                  Unavailable
                 </Button>
               {/if}
             </Item.Actions>

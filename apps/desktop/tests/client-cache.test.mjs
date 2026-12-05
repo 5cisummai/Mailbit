@@ -1,6 +1,96 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ClientCache } from "../src/lib/client-cache.ts";
+import { messagePagePath } from "../src/lib/components/mail/message-query.ts";
+
+test("mail page keys canonicalize labels and isolate mailbox, view, category and cursor", () => {
+  const baseline = messagePagePath("a", "all", 1, { labels: ["b", "a"], category: "primary" });
+  assert.equal(baseline, messagePagePath("a", "all", 1, { labels: ["a", "b", "a"], category: "primary" }));
+  for (const path of [
+    messagePagePath("b", "all", 1, { labels: ["a", "b"], category: "primary" }),
+    messagePagePath("a", "inbox", 1, { labels: ["a", "b"], category: "primary" }),
+    messagePagePath("a", "all", 2, { labels: ["a", "b"], category: "primary" }),
+    messagePagePath("a", "all", 1, { labels: ["a", "b"], category: "updates" }),
+    messagePagePath("a", "all", 1, { labels: ["a", "b"], category: "primary", cursor: "next" }),
+  ]) assert.notEqual(path, baseline);
+});
+
+test("a fresh label revisit does not wait for another tab or refetch", async () => {
+  const cache = new ClientCache();
+  const primary = messagePagePath("a", "all", 1, { category: "primary" });
+  const updates = messagePagePath("a", "all", 1, { category: "updates" });
+  let requests = 0;
+  const loadPrimary = async () => ++requests;
+  const first = await cache.read(primary, 60_000, loadPrimary);
+  let complete;
+  const pending = cache.read(updates, 60_000, () => new Promise((resolve) => { complete = resolve; }));
+  assert.equal(await cache.read(primary, 60_000, loadPrimary), first);
+  assert.equal(requests, 1);
+  complete("updates");
+  await pending;
+});
+
+test("attachment reads share bytes, isolate callers and discard disconnected flights", async () => {
+  const { invalidateMailboxAccounts, readAttachmentBytes } = await import("../src/lib/api.ts");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => "attachment-session" } });
+  try {
+    let loads = 0;
+    let finish;
+    const read = (token, signal) => {
+      assert.equal(token, "attachment-session");
+      loads++;
+      return new Promise((resolve, reject) => {
+        finish = resolve;
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    };
+    const controller = new AbortController();
+    const abandoned = readAttachmentBytes("a/message/file", 10, read, controller.signal);
+    const shared = readAttachmentBytes("a/message/file", 10, read);
+    const aborted = assert.rejects(abandoned, { name: "AbortError" });
+    controller.abort();
+    await aborted;
+    assert.equal(loads, 1);
+    finish(new Blob(["old"]));
+    assert.equal(await (await shared).text(), "old");
+    assert.equal(await (await readAttachmentBytes("a/message/file", 10, read)).text(), "old");
+    const pending = readAttachmentBytes("b/message/file", 10, read);
+    const disconnected = assert.rejects(pending, { name: "AbortError" });
+    invalidateMailboxAccounts();
+    await disconnected;
+    assert.equal(await (await readAttachmentBytes("a/message/file", 10, async () => new Blob(["new"]))).text(), "new");
+  } finally {
+    invalidateMailboxAccounts();
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete globalThis.localStorage;
+  }
+});
+
+test("attachment payload reuse is opt-in for mutable content and skips oversized files", async () => {
+  const { invalidateMailboxAccounts } = await import("../src/lib/api.ts");
+  const { fetchAttachment } = await import("../src/lib/mail-attachments.ts");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const originalFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => "download-session" } });
+  let downloads = 0;
+  globalThis.fetch = async () => new Response(String(++downloads));
+  const path = "/v1/mailboxes/a/messages/one/attachments";
+  const file = { id: "one", kind: "inline", size: 12 };
+  try {
+    assert.equal(await (await fetchAttachment(path, file)).text(), "1");
+    assert.equal(await (await fetchAttachment(path, file)).text(), "1");
+    assert.equal(await (await fetchAttachment(path, file, undefined, false)).text(), "2");
+    assert.equal(await (await fetchAttachment(path, file, undefined, false)).text(), "3");
+    assert.equal(await (await fetchAttachment(path, { ...file, size: 2 * 1024 * 1024 })).text(), "4");
+    assert.equal(await (await fetchAttachment(path, { ...file, size: 2 * 1024 * 1024 })).text(), "5");
+  } finally {
+    invalidateMailboxAccounts();
+    globalThis.fetch = originalFetch;
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete globalThis.localStorage;
+  }
+});
 
 test("shares an in-flight load and supports a forced refresh without dropping the snapshot", async () => {
   const cache = new ClientCache();
@@ -36,7 +126,7 @@ test("a read started before a mutation cannot replace the updated page", async (
 });
 
 test("mail requests reuse sender photos, reconcile writes, and isolate sessions", async () => {
-  const { peekRequest, request, requestSenderPhoto } = await import("../src/lib/api.ts");
+  const { peekRequest, peekSenderPhoto, request, requestSenderPhoto } = await import("../src/lib/api.ts");
   const originalFetch = globalThis.fetch;
   const originalNow = Date.now;
   let now = originalNow();
@@ -46,6 +136,7 @@ test("mail requests reuse sender photos, reconcile writes, and isolate sessions"
   Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => null } });
   let token = "account-a";
   const calls = [];
+  let photoAvailable = true;
   const inbox = "/v1/mailboxes/mailbox/messages?limit=30&folder=inbox&view=1";
   const olderPage = inbox + "&cursor=next";
   const message = "/v1/mailboxes/mailbox/messages/message";
@@ -59,7 +150,7 @@ test("mail requests reuse sender photos, reconcile writes, and isolate sessions"
     const path = new URL(url).pathname;
     calls.push({ path, method, authorization: headers.get("Authorization") });
     if (method === "PATCH") return new Response(null, { status: 204 });
-    if (path.endsWith("/sender-photo")) return Response.json({ photo: "avatar" });
+    if (path.endsWith("/sender-photo")) return Response.json({ photo: photoAvailable ? "avatar" : null });
     return Response.json({ messages: [{ id: "message", unread: true }] });
   };
   try {
@@ -75,6 +166,11 @@ test("mail requests reuse sender photos, reconcile writes, and isolate sessions"
       requestSenderPhoto("mailbox", "two", "sender@example.com", signal),
     ]);
     assert.equal(calls.filter(({ path }) => path.endsWith("/sender-photo")).length, 1);
+    photoAvailable = false;
+    assert.equal((await requestSenderPhoto("other", "one", "sender@example.com", signal)).photo, null);
+    assert.equal(peekSenderPhoto("other", "one", "sender@example.com"), undefined);
+    photoAvailable = true;
+    assert.equal((await requestSenderPhoto("other", "one", "sender@example.com", signal)).photo, "avatar");
 
     await request(olderPage);
     await request(detail);

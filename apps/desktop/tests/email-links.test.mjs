@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { emailLinkUrl } from "../src/lib/email-links.ts";
+import { emailLinkUrl, emailTextParts } from "../src/lib/email-links.ts";
 
 test("email links require explicit absolute HTTP(S) URLs", () => {
   assert.equal(emailLinkUrl("https://example.com/path?q=1"), "https://example.com/path?q=1");
@@ -13,4 +13,12 @@ test("email links require explicit absolute HTTP(S) URLs", () => {
   ]) {
     assert.equal(emailLinkUrl(value), undefined, String(value));
   }
+});
+
+test("plain-text links preserve quoted text and punctuation", () => {
+  assert.deepEqual(emailTextParts("> See (https://example.com/a(b)).\nhttps://user:secret@example.com"), [
+    { text: "> See (" },
+    { text: "https://example.com/a(b)", url: "https://example.com/a(b)" },
+    { text: ").\nhttps://user:secret@example.com" },
+  ]);
 });

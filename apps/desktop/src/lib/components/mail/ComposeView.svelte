@@ -1,6 +1,7 @@
 <script module lang="ts">
   type DraftFields = { to: string; subject: string; body: string };
-  type DraftSession = { id?: string; fields?: DraftFields; pending?: Promise<void>; error?: string; dirty?: boolean; editable?: boolean };
+  type StoredFile = { id: string; name: string; size: number; kind: string };
+  type DraftSession = { id?: string; fields?: DraftFields; pending?: Promise<void>; error?: string; dirty?: boolean; editable?: boolean; files?: File[]; retained?: StoredFile[]; attachmentsChanged?: boolean };
   const sessions = new Map<string, DraftSession>();
   const activeDraftSaves = new Set<() => void>();
 
@@ -24,7 +25,8 @@
 <script lang="ts">
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { onMount, tick } from "svelte";
-  import { Send, X } from "@lucide/svelte";
+  import { Paperclip, Send, X } from "@lucide/svelte";
+  import { attachmentsPath, fetchAttachment, messageAttachments } from "$lib/mail-attachments";
   import { getSessionToken, request } from "$lib/api";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -45,6 +47,7 @@
     initialSubject = "",
     initialBody = "",
     draftId,
+    forwardMessageId,
     slot = "compose",
     canSave = false,
     ondiscard,
@@ -60,6 +63,7 @@
     initialSubject?: string;
     initialBody?: string;
     draftId?: string;
+    forwardMessageId?: string;
     slot?: string;
     canSave?: boolean;
     ondiscard?: () => void;
@@ -75,20 +79,51 @@
   // svelte-ignore state_referenced_locally
   let body = $state(initialBody);
   let error = $state("");
+  let files = $state.raw<File[]>([]);
+  let retained = $state.raw<StoredFile[]>([]);
+  let attachmentsChanged = $state(false);
+  let fileInput: HTMLInputElement;
+  let retryLoad: (() => Promise<void>) | undefined;
+
+  function updateAttachments(nextFiles: File[], nextRetained: StoredFile[]) {
+    const total = [...nextFiles, ...nextRetained].reduce((bytes, file) => bytes + file.size, 0);
+    if (total > 20 * 1024 * 1024 || nextFiles.length + nextRetained.length > 50) {
+      error = "Choose up to 50 attachments totaling 20 MiB.";
+      return;
+    }
+    files = nextFiles;
+    retained = nextRetained;
+    attachmentsChanged = true;
+    session.files = files;
+    session.retained = retained;
+    session.attachmentsChanged = true;
+    error = "";
+  }
+
+  function messagePayload(content: DraftFields, recipients: string[]) {
+    const message = JSON.stringify({ ...content, to: recipients });
+    if (!attachmentsChanged) return message;
+    const payload = new FormData();
+    payload.set("message", message);
+    for (const file of files) payload.append("file", file);
+    for (const file of retained) payload.append("retain", file.id);
+    return payload;
+  }
   let errorField = $state<"to" | "subject" | "body" | null>(null);
   let subjectInput: HTMLInputElement | null = $state(null);
   let toInput: HTMLInputElement | null = $state(null);
   let bodyInput: HTMLTextAreaElement | null = $state(null);
   let composePage: HTMLDivElement | null = $state(null);
   let ready = $state(false);
+  let saving = $state(false);
   let editable = $state(true);
   let session: DraftSession = $state.raw({ });
   let original: DraftFields;
   let key: string;
   let finished = false;
   const draftPath = (id?: string) => `/v1/mailboxes/${encodeURIComponent(mailboxId)}/drafts${id === undefined ? "" : "/" + encodeURIComponent(id)}`;
-  const canSubmit = $derived(ready && editable && (!draftId || canSave) && canSend && Boolean(mailboxId));
-  const fieldsDisabled = $derived(!ready || !editable);
+  const canSubmit = $derived(ready && !saving && editable && (!draftId || canSave) && canSend && Boolean(mailboxId));
+  const fieldsDisabled = $derived(!ready || !editable || saving);
   const disabledReason = $derived(
     canSend ? "" : "Connect a mailbox with send access in Account settings.",
   );
@@ -107,6 +142,7 @@
 
   onMount(() => {
     let mounted = true;
+    const lifetime = new AbortController();
     key = sessionKey(mailboxId, slot);
     if (draftId) {
       const prefix = JSON.stringify([getSessionToken(), mailboxId]).slice(0, -1) + ",";
@@ -126,13 +162,37 @@
         if (!mounted) return;
         sessions.set(key, session);
         if (session.id && !session.dirty) {
-          const draft = await request<DraftFields & { editable: boolean }>(draftPath(session.id));
+          const draft = await request<DraftFields & { editable: boolean; attachments?: StoredFile[] }>(draftPath(session.id));
           if (!mounted) return;
           session.editable = draft.editable;
+          session.retained = draft.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
+          session.files = [];
+          session.attachmentsChanged = false;
           session.fields = { to: draft.to, subject: draft.subject, body: draft.body };
         }
         editable = session.editable ?? true;
+        files = session.files ?? [];
+        retained = session.retained ?? [];
+        attachmentsChanged = session.attachmentsChanged ?? false;
         if (!editable) error = "Open this draft in your mail provider to edit its original content.";
+        if (forwardMessageId && !session.id && !session.attachmentsChanged) {
+          const path = attachmentsPath(mailboxId, forwardMessageId);
+          const list = (await messageAttachments(path, lifetime.signal)).filter((file) => file.kind === "file");
+          if (list.length > 50 || list.reduce((total, file) => total + file.size, 0) > 20 * 1024 * 1024) {
+            throw new Error("These files exceed Mailbit’s forwarding limit. Open the original message to save the files you need.");
+          }
+          const forwarded: File[] = [];
+          let forwardedBytes = 0;
+          for (const file of list) {
+            const response = await fetchAttachment(path, file, lifetime.signal);
+            const blob = await response.blob();
+            forwardedBytes += blob.size;
+            if (forwardedBytes > 20 * 1024 * 1024) throw new Error("These files exceed Mailbit’s forwarding limit.");
+            forwarded.push(new File([blob], file.name, { type: file.mediaType }));
+          }
+          if (!mounted) return;
+          if (forwarded.length) updateAttachments(forwarded, []);
+        }
         if (session.fields) ({ to, subject, body } = session.fields);
         original = { to, subject, body };
         if (session.error) error = session.error;
@@ -150,25 +210,26 @@
         error = cause instanceof Error ? cause.message : "Could not load draft.";
       }
     }
+    retryLoad = restore;
     activeDraftSaves.add(saveDraft);
     return () => {
       mounted = false;
+      lifetime.abort();
       activeDraftSaves.delete(saveDraft);
       saveDraft();
     };
   });
 
   function saveDraft() {
-    if (!ready || !editable || finished) return;
+    if (!ready || !editable || finished || saving) return;
     const fields = { to, subject, body };
     const changed = JSON.stringify(fields) !== JSON.stringify(original);
-    if (!changed && !session.dirty) return;
-    if (!session.id && !Object.values(fields).some((value) => value.trim())) {
+    if (!changed && !attachmentsChanged && !session.dirty) return;
+    if (!session.id && !files.length && !Object.values(fields).some((value) => value.trim())) {
       if (isTauri()) void invoke("record_mail_feature", { feature: "send" }).catch(() => {});
       sessions.delete(key);
       return;
     }
-    if (session.pending && session.dirty && JSON.stringify(fields) === JSON.stringify(session.fields)) return;
 
     session.fields = fields;
     session.dirty = true;
@@ -177,27 +238,43 @@
       session.error = canSave ? "Fix the recipient addresses to save this draft." : "Reconnect to grant permission to save drafts.";
       return;
     }
-    const previousSave = session.pending;
+    const payload = messagePayload(fields, recipients.filter((address) => address !== null));
+    saving = true;
     const save = (async () => {
-      await previousSave;
       try {
         const { id } = await request<{ id: string }>(draftPath(session.id), {
           method: session.id ? "PUT" : "POST",
-          body: JSON.stringify({ ...fields, to: recipients }),
+          body: payload,
         });
         session.id = id;
         original = fields;
         if (session.fields === fields) {
           session.dirty = false;
           session.error = undefined;
+          if (payload instanceof FormData) {
+            session.files = [];
+            session.attachmentsChanged = false;
+            files = [];
+            attachmentsChanged = false;
+            const refreshed = await request<{ attachments?: StoredFile[] }>(draftPath(id));
+            session.retained = refreshed.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
+            retained = session.retained;
+          }
         }
         window.dispatchEvent(new CustomEvent("mailbit-drafts-changed", { detail: mailboxId }));
       } catch (cause) {
         if (session.fields === fields) {
-          session.error = `Draft could not be saved. ${cause instanceof Error ? cause.message : ""}`;
+          if (session.dirty) {
+            session.error = `Draft could not be saved. ${cause instanceof Error ? cause.message : ""}`;
+          } else {
+            // The write succeeded but the IDs may have changed. Require a fresh provider read.
+            ready = false;
+            error = "The draft was saved. Reopen it to reload its attachments.";
+          }
         }
       }
     })().finally(() => {
+      saving = false;
       if (session.pending === save) session.pending = undefined;
     });
     session.pending = save;
@@ -217,9 +294,10 @@
     error = "";
     errorField = null;
     const fields = { to, subject, body };
+    const payload = messagePayload(fields, result.recipients);
     const token = getSessionToken();
     const sendingMailbox = mailboxId;
-    const path = session.id ? draftPath(session.id) + "/send" : `/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/send`;
+    const directSendPath = `/v1/mailboxes/${encodeURIComponent(mailboxId)}/messages/send`;
     const restore = onrestore;
     playSendSound();
     finished = true;
@@ -240,7 +318,24 @@
     queueSend(async () => {
       try {
         if (token !== getSessionToken()) throw new Error("Send canceled because mailbox access changed.");
-        await request(path, { method: "POST", body: JSON.stringify({ ...fields, to: result.recipients }) });
+        if (payload instanceof FormData && canSave) {
+          const saved = await request<{ id: string }>(draftPath(session.id), {
+            method: session.id ? "PUT" : "POST", body: payload,
+          });
+          session.id = saved.id;
+          session.files = [];
+          session.attachmentsChanged = false;
+          // If sending fails, the provider draft is now the source of truth.
+          session.dirty = false;
+          if (token !== getSessionToken()) throw new Error("Send canceled because mailbox access changed.");
+          await request(draftPath(saved.id) + "/send", {
+            method: "POST", body: JSON.stringify({ ...fields, to: result.recipients }),
+          });
+        } else {
+          await request(session.id ? draftPath(session.id) + "/send" : directSendPath, {
+            method: "POST", body: payload,
+          });
+        }
         sessions.delete(key);
         session.id = undefined;
         session.fields = undefined;
@@ -256,7 +351,7 @@
     }, () => {
       release();
       if (token === getSessionToken()) restore?.();
-    });
+    }, payload instanceof FormData ? "Uploading attachments and sending…" : undefined);
     if (page?.isConnected) onqueued?.();
   }
 
@@ -273,9 +368,20 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div bind:this={composePage} inert={desktopUpdates.restarting} class="flex h-full min-h-0 flex-col bg-background" onkeydown={handleKeydown}>
+<div bind:this={composePage} inert={desktopUpdates.restarting} class="flex h-full min-h-0 flex-col bg-background" onkeydown={handleKeydown} ondragover={(event) => {
+  if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+}} ondrop={(event) => {
+  if (!event.dataTransfer?.types.includes("Files")) return;
+  event.preventDefault();
+  if (!fieldsDisabled) updateAttachments([...files, ...Array.from(event.dataTransfer.files)], retained);
+}}>
+  <input type="file" multiple class="hidden" bind:this={fileInput} onchange={(event) => {
+    updateAttachments([...files, ...Array.from(event.currentTarget.files ?? [])], retained);
+    event.currentTarget.value = "";
+  }} />
   <div class="flex h-10 shrink-0 items-center justify-between gap-2 bg-background px-3">
     <Button variant="ghost" size="icon-sm" aria-label="Close compose" title="Close compose" onclick={() => ondiscard?.()}><X /></Button>
+    <Button variant="ghost" size="icon-sm" disabled={fieldsDisabled} aria-label="Attach files" title="Attach files" onclick={() => fileInput.click()}><Paperclip /></Button>
     <Button size="sm" disabled={!canSubmit} aria-keyshortcuts="Meta+Enter Control+Enter" title={disabledReason || "Send (⌘/Ctrl+Enter)"} onclick={send}><Send /> Send</Button>
   </div>
 
@@ -301,7 +407,7 @@
           {#if fromLabel || fromOptions.length}
             <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
               <span class="text-muted-foreground">From:</span>
-              {#if onfromchange && fromOptions.some((option) => option.id !== mailboxId) && ready && !session.id}
+              {#if onfromchange && fromOptions.some((option) => option.id !== mailboxId) && ready && !session.id && !files.length && !forwardMessageId}
                 <Select.Root type="single" value={mailboxId} onValueChange={(id) => {
                   if (id === mailboxId || !fromOptions.some((option) => option.id === id)) return;
                   finished = true;
@@ -339,6 +445,26 @@
             />
           </div>
         </div>
+        {#if files.length || retained.length}
+          <ul aria-label="Attachments" class="flex flex-wrap gap-2 text-sm">
+            {#each retained as file (file.id)}
+              <li class="flex items-center gap-1 rounded-md border px-2 py-1">
+                {file.name}<Button variant="ghost" size="icon-sm" disabled={fieldsDisabled} aria-label={`Remove ${file.name}`} onclick={() => updateAttachments(files, retained.filter((item) => item !== file))}><X /></Button>
+              </li>
+            {/each}
+            {#each files as file, index}
+              <li class="flex items-center gap-1 rounded-md border px-2 py-1">
+                {file.name}<Button variant="ghost" size="icon-sm" disabled={fieldsDisabled} aria-label={`Remove ${file.name}`} onclick={() => updateAttachments(files.filter((_, i) => index !== i), retained)}><X /></Button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if forwardMessageId && !ready && !error}
+          <p role="status" class="text-sm text-muted-foreground">Loading attachments…</p>
+        {/if}
+        {#if error && !ready && forwardMessageId}
+          <Button variant="outline" size="sm" class="w-fit" onclick={() => { error = ""; void retryLoad?.(); }}>Retry loading attachments</Button>
+        {/if}
         {#if error || disabledReason}
           <p id="compose-error" class:text-destructive={!!error} class:text-muted-foreground={!error} class="text-sm" role="status">
             {error || disabledReason}

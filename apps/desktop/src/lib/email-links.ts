@@ -10,3 +10,19 @@ export function emailLinkUrl(value: string | null): string | undefined {
     // Invalid URLs are rendered as ordinary text.
   }
 }
+
+export function emailTextParts(text: string) {
+  const parts: { text: string; url?: string }[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+    let label = match[0].replace(/[.,;:!?]+$/, "");
+    while (label.endsWith(")") && label.split(")").length > label.split("(").length) label = label.slice(0, -1);
+    const url = emailLinkUrl(label);
+    if (!url) continue;
+    if (match.index > cursor) parts.push({ text: text.slice(cursor, match.index) });
+    parts.push({ text: label, url });
+    cursor = match.index + label.length;
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor) });
+  return parts;
+}

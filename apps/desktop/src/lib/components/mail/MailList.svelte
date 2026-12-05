@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { timeZonePreference } from "$lib/settings/time-zone.svelte";
   import { tick, type Snippet } from "svelte";
   import { flip } from "svelte/animate";
   import { prefersReducedMotion } from "svelte/motion";
@@ -13,6 +14,7 @@
   import { Skeleton } from "$lib/components/ui/skeleton";
   import { ChevronRight, Ellipsis, ListFilter, MailPlus, MailWarning, Paperclip } from "@lucide/svelte";
   import type { MailFolder } from "./folders";
+  import AttachmentChips from "./AttachmentChips.svelte";
   import MailEmptyState from "./MailEmptyState.svelte";
   import MessageCategoryBadge from "./MessageCategoryBadge.svelte";
   import { navigateRows } from "./mail-list-keyboard";
@@ -44,6 +46,7 @@
     isChecked,
     emptyStatus,
     mailboxState,
+    mailboxId,
     emptyFolder,
     listLabel = "Messages",
     hasFilters = false,
@@ -75,6 +78,7 @@
     senderPhotos?: Record<string, string | null>;
     isChecked: (id: string) => boolean;
     emptyStatus: string;
+    mailboxId?: string;
     mailboxState: "loading" | "ready" | "error" | "connect" | "reconnect";
     emptyFolder: MailFolder;
     listLabel?: string;
@@ -246,6 +250,14 @@
   {/if}
 {/snippet}
 
+{#snippet attachmentChips(message: MessageEntry["message"])}
+  {#if visibleFields.includes("attachments") && hasAttachments(message)}
+    {#key JSON.stringify([message.mailboxId, message.id])}
+      <AttachmentChips mailboxId={message.mailboxId ?? mailboxId} messageId={message.id} draft={emptyFolder.id === "drafts"} names={message.attachments} />
+    {/key}
+  {/if}
+{/snippet}
+
 {#snippet messageRows(items: MessageEntry[], label: string)}
   {@const comfortable = uiSettings.mailListDensity === "comfortable"}
   {@const junkText = emptyFolder.id === "spam" ? "text-[#8e692f] dark:text-[#c8a265]" : ""}
@@ -253,6 +265,8 @@
     {#each items as { message, index } (message.id)}
       {@const preview = message.preview?.trim() ?? ""}
       {@const showSnippet = uiSettings.mailListSnippets.checked}
+      {@const expandedAttachments = uiSettings.mailListDensity !== "compact" &&
+        visibleFields.includes("attachments") && hasAttachments(message)}
       {@const tabIndex = tabStopId === message.id ? 0 : -1}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <li id={`message-${index}`} data-message-id={message.id} animate:flip={{ duration: prefersReducedMotion.current ? 0 : 160 }}
@@ -265,11 +279,14 @@
         }}
         class={[
           "group flex rounded-md px-3 text-sm hover:bg-muted/70",
-          comfortable ? "items-start gap-2.5 py-2.5" : "items-center gap-2",
-          uiSettings.mailListDensity === "compact" ? "min-h-8" : comfortable ? "min-h-14" : "min-h-10",
+          comfortable ? "items-start gap-2.5 py-2.5" :
+            expandedAttachments ? "items-start gap-2 py-2" : "items-center gap-2",
+          uiSettings.mailListDensity === "compact" ? "min-h-8" :
+            comfortable ? (expandedAttachments ? (showSnippet ? "min-h-[116px]" : "min-h-[124px]") : "min-h-14") :
+            expandedAttachments ? "min-h-20" : "min-h-10",
           { "bg-muted": isChecked(message.id) || focusedMessageId === message.id },
         ]}>
-        <span class={["relative size-4 shrink-0 pointer-fine:opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-checked:opacity-100", comfortable && "mt-2.5"]}>
+        <span class={["relative size-4 shrink-0 pointer-fine:opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-checked:opacity-100", comfortable ? "mt-2.5" : expandedAttachments && "mt-0.5"]}>
           <input
             type="checkbox"
             tabindex={tabIndex}
@@ -335,24 +352,43 @@
                   {/if}
                 </span>
                 {#if visibleFields.includes("time")}
-                  <span class="shrink-0 tabular-nums">{formatReceived(message.receivedAt)}</span>
+                  <span class="shrink-0 tabular-nums">{formatReceived(message.receivedAt, timeZonePreference.timeZone)}</span>
                 {/if}
               </span>
+              {#if expandedAttachments}
+                <span class="mt-2 flex min-w-0 items-start gap-2">
+                  {#if showSnippet && visibleFields.includes("sender")}
+                    <span class={["invisible max-w-[40%] shrink-0 truncate", { "font-medium": message.unread }]} aria-hidden="true">{listCorrespondent(message, emptyFolder.id).label}</span>
+                  {/if}
+                  <span class="min-w-0 flex-1">{@render attachmentChips(message)}</span>
+                </span>
+              {/if}
             </span>
           </button>
         {:else}
-          <button id={`open-message-${index}`} type="button" data-message-row tabindex={tabIndex} onfocus={() => { lastFocusedId = message.id; }} aria-current={focusedMessageId === message.id ? "true" : undefined} aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-2" onkeydown={(event) => rowKeydown(event, message.id)} onclick={(event) => openRow(event, index)}>
-            <span class={["size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
-            {#if message.unread}<span class="sr-only">Unread</span>{/if}
-            {@render senderField(message, "sm", `hidden min-w-0 flex-[0_1_20%] max-w-60 sm:inline-flex ${junkText || "text-muted-foreground"}`)}
-            <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>
-              {message.subject}
-              {#if uiSettings.mailListSnippets.checked && preview}
-                <span class={junkText || "font-normal text-muted-foreground"}> - {preview}</span>
-              {/if}
+          <button id={`open-message-${index}`} type="button" data-message-row tabindex={tabIndex} onfocus={() => { lastFocusedId = message.id; }} aria-current={focusedMessageId === message.id ? "true" : undefined} aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 flex-col rounded text-left focus-visible:outline-2" onkeydown={(event) => rowKeydown(event, message.id)} onclick={(event) => openRow(event, index)}>
+            <span class="flex w-full min-w-0 items-center gap-2">
+              <span class={["size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
+              {#if message.unread}<span class="sr-only">Unread</span>{/if}
+              {@render senderField(message, "sm", `hidden min-w-0 flex-[0_1_20%] max-w-60 sm:inline-flex ${junkText || "text-muted-foreground"}`)}
+              <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>
+                {message.subject}
+                {#if uiSettings.mailListSnippets.checked && preview}
+                  <span class={junkText || "font-normal text-muted-foreground"}> - {preview}</span>
+                {/if}
+              </span>
+              {@render messageMeta(message)}
+              {#if visibleFields.includes("time")}<span class="w-16 shrink-0 text-right text-xs text-muted-foreground">{formatReceived(message.receivedAt, timeZonePreference.timeZone)}</span>{/if}
             </span>
-            {@render messageMeta(message)}
-            {#if visibleFields.includes("time")}<span class="w-16 shrink-0 text-right text-xs text-muted-foreground">{formatReceived(message.receivedAt)}</span>{/if}
+            {#if expandedAttachments}
+              <span class="mt-2 flex w-full min-w-0 items-start gap-2">
+                <span class="w-1.5 shrink-0" aria-hidden="true"></span>
+                {#if visibleFields.includes("sender")}
+                  <span class="hidden flex-[0_1_20%] max-w-60 sm:inline-block" aria-hidden="true"></span>
+                {/if}
+                <span class="min-w-0 flex-1">{@render attachmentChips(message)}</span>
+              </span>
+            {/if}
           </button>
         {/if}
         {#if rowMenu}
@@ -367,7 +403,7 @@
               data-row-actions
               tabindex={tabIndex}
               aria-label={`Actions for ${message.subject}`}
-              class="flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-muted focus-visible:outline-2 pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
+              class={["flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-muted focus-visible:outline-2 pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100", !comfortable && expandedAttachments && "self-center"]}
               onfocus={() => { lastFocusedId = message.id; }}
             ><Ellipsis size={16} aria-hidden="true" /></DropdownMenu.Trigger>
             <DropdownMenu.Content class="w-52" onCloseAutoFocus={(event) => restoreMenuFocus(event, message.id)}>

@@ -42,6 +42,7 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
   { id: "remote-images", section: "privacy", title: "Remote images in messages", keywords: "block proxy tracking" },
   { id: "sender-photos", section: "privacy", title: "Sender photos", keywords: "google microsoft contacts directory avatars" },
   { id: "categorization", section: "smart-features", title: "Smart categorization", keywords: "ai classifier categories mailbox enable stop" },
+  { id: "profile-time-zone", section: "account", title: "Time zone", keywords: "profile inbox dates today auto device" },
   { id: "mailboxes", section: "account", title: "Mailboxes", keywords: "provider permissions access accounts" },
   { id: "session", section: "account", title: "Session", keywords: "sign out device" },
   { id: "account-export", section: "account", title: "Export account data", keywords: "download copy JSON" },

@@ -9,6 +9,12 @@ export class ClientCache {
   private pending = new Map<string, Promise<unknown>>();
   private size = 0;
 
+  constructor(
+    private readonly measure: (key: string, value: unknown) => number =
+      (key, value) => 2 * (key.length + JSON.stringify(value).length),
+    private readonly byteLimit = maxSize,
+  ) {}
+
   peek<T>(key: string, maxAge: number): { value: T; savedAt: number } | undefined {
     const entry = this.entries.get(key);
     if (!entry) return;
@@ -28,12 +34,12 @@ export class ClientCache {
       // A write may have superseded this response while it was in flight.
       if (value != null && this.pending.get(key) !== flight) return this.read(key, maxAge, load, shouldStore);
       if (value != null && (!shouldStore || shouldStore(value))) {
-        const size = 2 * (key.length + JSON.stringify(value).length);
-        if (size <= maxSize) {
+        const size = this.measure(key, value);
+        if (size <= this.byteLimit) {
           this.remove(key);
           this.entries.set(key, { value, size, savedAt: Date.now() });
           this.size += size;
-          while (this.entries.size > maxEntries || this.size > maxSize) {
+          while (this.entries.size > maxEntries || this.size > this.byteLimit) {
             this.remove(this.entries.keys().next().value!);
           }
         }
