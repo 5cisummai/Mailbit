@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { googleSenderPhoto, microsoftSenderPhoto } from "../src/services/sender-photo";
+import {
+  googleSenderPhoto,
+  microsoftSenderPhoto,
+  resetGoogleSenderPhotoCacheForTests,
+} from "../src/services/sender-photo";
 
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; });
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  resetGoogleSenderPhotoCacheForTests();
+});
 
 describe("Google sender photos", () => {
-  test("finds a saved contact by sender address and returns its photo", async () => {
+  test("warms People search then finds a saved contact photo", async () => {
     const calls: URL[] = [];
     globalThis.fetch = (async (input, init) => {
       const url = new URL(String(input));
@@ -18,8 +25,11 @@ describe("Google sender photos", () => {
         });
       }
       if (url.pathname.endsWith("/people:searchContacts")) {
-        expect(url.searchParams.get("query")).toBe("messages-noreply@linkedin.com");
         expect(url.searchParams.get("readMask")).toBe("emailAddresses,photos");
+        if (url.searchParams.get("query") === "") {
+          return Response.json({});
+        }
+        expect(url.searchParams.get("query")).toBe("messages-noreply@linkedin.com");
         return Response.json({
           results: [{
             person: {
@@ -36,7 +46,61 @@ describe("Google sender photos", () => {
       return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/jpeg" } });
     }) as typeof fetch;
     expect(await googleSenderPhoto("token", "message", true)).toBe("data:image/jpeg;base64,AQID");
-    expect(calls).toHaveLength(3);
+    expect(calls.map((url) => [url.hostname, url.pathname, url.searchParams.get("query")])).toEqual([
+      ["gmail.googleapis.com", "/gmail/v1/users/me/messages/message", null],
+      ["people.googleapis.com", "/v1/people:searchContacts", ""],
+      ["people.googleapis.com", "/v1/people:searchContacts", "messages-noreply@linkedin.com"],
+      ["lh3.googleusercontent.com", "/real", null],
+    ]);
+  });
+
+  test("retries People search once after a cold empty cache response", async () => {
+    let searches = 0;
+    globalThis.fetch = (async (input) => {
+      const url = new URL(String(input));
+      if (url.hostname === "gmail.googleapis.com") {
+        return Response.json({
+          payload: { headers: [{ name: "From", value: "Ada <ada@example.com>" }] },
+        });
+      }
+      if (url.pathname.endsWith("/people:searchContacts")) {
+        if (url.searchParams.get("query") === "") return Response.json({});
+        searches += 1;
+        if (searches === 1) return Response.json({});
+        return Response.json({
+          results: [{
+            person: {
+              emailAddresses: [{ value: "ada@example.com" }],
+              photos: [{ url: "https://lh3.googleusercontent.com/ada", metadata: { primary: true } }],
+            },
+          }],
+        });
+      }
+      return new Response(new Uint8Array([9]), { headers: { "content-type": "image/png" } });
+    }) as typeof fetch;
+    expect(await googleSenderPhoto("cold-token", "message", true)).toBe("data:image/png;base64,CQ==");
+    expect(searches).toBe(2);
+  });
+
+  test("reuses a warmed People search cache across lookups for the same token", async () => {
+    const queries: string[] = [];
+    globalThis.fetch = (async (input) => {
+      const url = new URL(String(input));
+      if (url.hostname === "gmail.googleapis.com") {
+        return Response.json({
+          payload: { headers: [{ name: "From", value: "Bob <bob@example.com>" }] },
+        });
+      }
+      if (url.pathname.endsWith("/people:searchContacts")) {
+        queries.push(url.searchParams.get("query") ?? "");
+        if (url.searchParams.get("query") === "") return Response.json({});
+        return Response.json({ results: [] });
+      }
+      return new Response("nope", { status: 500 });
+    }) as typeof fetch;
+    expect(await googleSenderPhoto("warm-token", "m1", true)).toBeNull();
+    expect(await googleSenderPhoto("warm-token", "m2", true)).toBeNull();
+    expect(queries).toEqual(["", "bob@example.com", "bob@example.com", "bob@example.com"]);
   });
 
   test("skips People lookup without contacts permission", async () => {
@@ -60,6 +124,9 @@ describe("Google sender photos", () => {
           payload: { headers: [{ name: "From", value: "Someone <person@example.com>" }] },
         });
       }
+      if (url.pathname.endsWith("/people:searchContacts") && url.searchParams.get("query") === "") {
+        return Response.json({});
+      }
       return Response.json({
         results: [{
           person: {
@@ -69,7 +136,7 @@ describe("Google sender photos", () => {
         }],
       });
     }) as typeof fetch;
-    expect(await googleSenderPhoto("token", "message", true)).toBeNull();
+    expect(await googleSenderPhoto("token-no-match", "message", true, async () => null)).toBeNull();
   });
 });
 

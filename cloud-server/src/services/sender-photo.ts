@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { senderBrandLogo } from "./bimi-logo";
 import { parseMailboxAddress } from "./mail-address";
 
@@ -6,6 +7,15 @@ const gmailMessage = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 const people = "https://people.googleapis.com/v1";
 const maxPhotoBytes = 2 * 1024 * 1024;
 const emailPattern = /^[^\s@/\\]+@[^\s@/\\]+$/;
+const peopleSearchState = new Map<string, { warmed: boolean; coldRetried: boolean }>();
+
+function peopleTokenKey(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+export function resetGoogleSenderPhotoCacheForTests(): void {
+  peopleSearchState.clear();
+}
 
 type PeoplePhoto = {
   url?: unknown;
@@ -109,6 +119,38 @@ function matchingContactPhoto(result: PeopleResult, address: string): string | n
   return null;
 }
 
+async function warmPeopleSearch(token: string): Promise<void> {
+  const params = new URLSearchParams({
+    query: "",
+    readMask: "emailAddresses,photos",
+    pageSize: "1",
+  });
+  const response = await authorizedFetch(`${people}/people:searchContacts?${params}`, token);
+  if (response.ok) await response.json().catch(() => null);
+  else await response.body?.cancel();
+}
+
+async function searchPeopleContactPhoto(
+  token: string,
+  address: string,
+): Promise<{ photoUrl: string | null; empty: boolean }> {
+  const search = new URLSearchParams({
+    query: address,
+    readMask: "emailAddresses,photos",
+    pageSize: "10",
+  });
+  const contacts = await authorizedFetch(`${people}/people:searchContacts?${search}`, token);
+  if (!contacts.ok) {
+    await contacts.body?.cancel();
+    return { photoUrl: null, empty: true };
+  }
+  const body = await contacts.json() as PeopleResult;
+  return {
+    photoUrl: matchingContactPhoto(body, address),
+    empty: !body.results?.length,
+  };
+}
+
 export async function microsoftSenderPhoto(token: string, messageId: string, brandLogo = senderBrandLogo): Promise<string | null> {
   try {
     const message = await authorizedFetch(`${graph}/me/messages/${encodeURIComponent(messageId)}?$select=from`, token);
@@ -169,14 +211,23 @@ export async function googleSenderPhoto(token: string, messageId: string, canRea
 }
 
 async function googleContactPhoto(token: string, address: string): Promise<string | null> {
-  // People search is prefix-based; the full address is the most precise query.
-  const search = new URLSearchParams({
-    query: address,
-    readMask: "emailAddresses,photos",
-    pageSize: "10",
-  });
-  const contacts = await authorizedFetch(`${people}/people:searchContacts?${search}`, token);
-  if (!contacts.ok) return null;
-  const url = matchingContactPhoto(await contacts.json() as PeopleResult, address);
-  return url ? await readPhotoUrl(url) : null;
+  // People searchContacts uses a lazy cache; warm it once per token, then
+  // retry once if the first real query comes back empty.
+  const key = peopleTokenKey(token);
+  let state = peopleSearchState.get(key);
+  if (!state) {
+    state = { warmed: false, coldRetried: false };
+    peopleSearchState.set(key, state);
+  }
+  if (!state.warmed) {
+    await warmPeopleSearch(token);
+    state.warmed = true;
+  }
+
+  let result = await searchPeopleContactPhoto(token, address);
+  if (!result.photoUrl && result.empty && !state.coldRetried) {
+    state.coldRetried = true;
+    result = await searchPeopleContactPhoto(token, address);
+  }
+  return result.photoUrl ? await readPhotoUrl(result.photoUrl) : null;
 }
