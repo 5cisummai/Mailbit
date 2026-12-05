@@ -37,7 +37,7 @@ function parsePatch(value: unknown): SettingsPatch | null {
   return value as SettingsPatch;
 }
 
-function publicSettings(row: typeof userSettings.$inferSelect | undefined): SettingsPatch {
+export function publicSettings(row: typeof userSettings.$inferSelect | undefined): SettingsPatch {
   if (!row) return {};
   const keys = [...Object.keys(choices) as (keyof typeof choices)[], ...booleanKeys];
   return Object.fromEntries(keys.flatMap((key) => row[key] === null ? [] : [[key, row[key]]])) as SettingsPatch;

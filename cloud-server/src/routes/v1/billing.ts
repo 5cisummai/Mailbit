@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import Stripe from "stripe";
 import { billingAccount } from "../../db/app-schema";
+import { user as users } from "../../db/auth-schema";
 import { db } from "../../db/client";
 import { auth } from "../../lib/auth";
 import { billingStatus, plans, type Plan } from "../../services/billing";
@@ -63,6 +64,8 @@ billingRoutes.post("/checkout", bodyLimit({ maxSize: 4096 }), async (c) => {
     throw new Error("Invalid Stripe Price configuration");
   }
   const result = await db.transaction(async (tx) => {
+    const [owner] = await tx.select({ id: users.id }).from(users).where(eq(users.id, user.id)).for("update");
+    if (!owner) return null;
     await tx.insert(billingAccount).values({ userId: user.id }).onConflictDoNothing();
     const [account] = await tx.select().from(billingAccount).where(eq(billingAccount.userId, user.id)).for("update");
     const customer = account.customerId ?? (await stripe.customers.create(

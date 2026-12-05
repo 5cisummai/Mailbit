@@ -44,6 +44,8 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
   { id: "categorization", section: "smart-features", title: "Smart categorization", keywords: "ai classifier categories mailbox enable stop" },
   { id: "mailboxes", section: "account", title: "Mailboxes", keywords: "provider permissions access accounts" },
   { id: "session", section: "account", title: "Session", keywords: "sign out device" },
+  { id: "account-export", section: "account", title: "Export account data", keywords: "download copy JSON" },
+  { id: "account-delete", section: "account", title: "Delete account", keywords: "remove profile data" },
   { id: "ai-usage", section: "billing", title: "AI usage", keywords: "allowance limit quota reset" },
   { id: "plans", section: "billing", title: "Plans", keywords: "free plus pro upgrade subscription payment" },
   { id: "app-version", section: "about", title: "Mailbit version", keywords: "app version build release" },

@@ -1,5 +1,32 @@
 mod telemetry;
 
+use tauri_plugin_dialog::DialogExt;
+#[cfg(target_os = "macos")]
+use tauri::Manager;
+
+#[tauri::command]
+async fn save_account_export(window: tauri::WebviewWindow, data: String) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("Open Account settings in the main window.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = window
+            .dialog()
+            .file()
+            .add_filter("JSON", &["json"])
+            .set_file_name("mailbit-account.json")
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = path.into_path().map_err(|_| "Choose a local folder.")?;
+        std::fs::write(path, data).map_err(|_| "Could not save the export. Try a different folder.")?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Could not save the export.")?
+}
+
 #[tauri::command]
 async fn system_fonts() -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -57,10 +84,31 @@ fn credentials(_: &str, _: &str, _: Option<String>) -> Result<Option<String>, St
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(telemetry::Telemetry::default())
-        .invoke_handler(tauri::generate_handler![system_fonts, session_credentials, telemetry::analytics_preference, telemetry::set_analytics_preference, telemetry::record_desktop_active, telemetry::record_mail_feature, telemetry::record_mailbox_connection, telemetry::record_first_inbox_load])
-        .run(tauri::generate_context!())
-        .expect("failed to start Mailbit");
+        .invoke_handler(tauri::generate_handler![system_fonts, session_credentials, save_account_export, telemetry::analytics_preference, telemetry::set_analytics_preference, telemetry::record_desktop_active, telemetry::record_mail_feature, telemetry::record_mailbox_connection, telemetry::record_first_inbox_load]);
+
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_window_event(|window, event| {
+        if window.label() == "main" {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.hide().is_ok() {
+                    api.prevent_close();
+                }
+            }
+        }
+    });
+
+    let app = builder.build(tauri::generate_context!()).expect("failed to start Mailbit");
+    app.run(|_app, _event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
+            if let Some(window) = _app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+    });
 }

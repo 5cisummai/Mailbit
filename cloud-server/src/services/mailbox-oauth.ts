@@ -1,6 +1,6 @@
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
-import { account, session } from "../db/auth-schema";
+import { account, session, user } from "../db/auth-schema";
 import { db } from "../db/client";
 import { auth } from "../lib/auth";
 
@@ -43,7 +43,7 @@ const scopes: Record<Provider, string[]> = {
   microsoft: ["offline_access", "Mail.ReadWrite", "Mail.Send", "Contacts.Read"],
 };
 
-function isMailboxGrant(row: Account) {
+export function isMailboxGrant(row: Pick<Account, "providerId" | "mailboxEmail" | "scope">) {
   return row.providerId.startsWith("mailbox-") || !!row.mailboxEmail ||
     /gmail\.(?:modify|readonly|send)|mail\.google\.com|mail\.(?:read|send)/i.test(row.scope ?? "");
 }
@@ -104,6 +104,9 @@ export async function saveMailboxGrant(
   return db.transaction(async (tx) => {
     // Serialize competing connections even before the first account row exists.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${providerId + ":" + grant.subject}, 0))`);
+    // Account deletion takes the user lock before locking its sessions.
+    const [owner] = await tx.select({ id: user.id }).from(user).where(eq(user.id, userId)).for("key share");
+    if (!owner) throw new MailboxConnectionError("Your Mailbit account is no longer available.");
     const [live] = await tx.select({ id: session.id }).from(session).where(liveSession(binding.sessionId, userId)).for("share");
     if (!live || !binding.isCurrent()) throw new MailboxConnectionError("Your Mailbit session changed or the connection expired. Try again.");
     const matches = await tx.select().from(account)

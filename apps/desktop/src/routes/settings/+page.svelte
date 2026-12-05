@@ -16,6 +16,7 @@
   import { ArrowLeft, BookOpen, CreditCard, Info, Keyboard, List, Monitor, Navigation, ShieldCheck, UserRound } from "@lucide/svelte";
   import AboutSettings from "./AboutSettings.svelte";
   import AccountsSettings from "./AccountsSettings.svelte";
+  import AccountDataSettings from "./AccountDataSettings.svelte";
   import BillingSettings from "./BillingSettings.svelte";
   import PrimaryColorSetting from "./PrimaryColorSetting.svelte";
   import FontSetting from "./FontSetting.svelte";
@@ -128,6 +129,7 @@
             </Item.Root>
           </Item.Group>
           </section>
+          <AccountDataSettings />
         </div>
       {:else}
       <Item.Group class={groupClass}>
