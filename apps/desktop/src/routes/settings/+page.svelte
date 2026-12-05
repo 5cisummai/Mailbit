@@ -62,7 +62,7 @@
 <svelte:head><title>{section.title} · Settings · Mailbit</title></svelte:head>
 
 <Sidebar.Provider style="--sidebar-width: {desktopSidebarWidth}px;" class="flex-col sm:flex-row">
-  <Sidebar.Root collapsible="none" class="h-auto w-full shrink-0 border-b border-border/70 bg-transparent p-2 sm:w-(--sidebar-width) sm:border-b-0">
+  <Sidebar.Root collapsible="none" class="h-auto w-full shrink-0 border-b border-border/70 bg-transparent windows-sidebar-surface p-2 sm:w-(--sidebar-width) sm:border-b-0">
     <div class="h-8 shrink-0 select-none" data-tauri-drag-region aria-hidden="true"></div>
     <Sidebar.Content class={desktopSidebarContentClass}>
       <Sidebar.Group class="p-0">

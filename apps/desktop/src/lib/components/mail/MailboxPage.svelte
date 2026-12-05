@@ -670,6 +670,10 @@
       overlayItem = "Compose";
     }
     window.addEventListener("mailbit-restore-send", restoreSend);
+    function composeFromMenu() {
+      openMailboxItem("Compose");
+    }
+    window.addEventListener("mailbit-menu-new-message", composeFromMenu);
 
     void (async () => {
       if (!hasSession()) { await goto("/"); return; }
@@ -722,6 +726,7 @@
       window.removeEventListener("mailbit-drafts-changed", refreshDrafts);
       window.removeEventListener("mailbit-message-sent", refreshSent);
       window.removeEventListener("mailbit-restore-send", restoreSend);
+      window.removeEventListener("mailbit-menu-new-message", composeFromMenu);
     };
   });
 
@@ -1881,7 +1886,7 @@
   ].filter(Boolean).join(" ")}
 >
   <a href="#mailbox-main" class="sr-only focus:not-sr-only focus:absolute focus:top-9 focus:left-2 focus:z-30 focus:rounded-md focus:bg-background focus:px-3 focus:py-2">Skip to mailbox content</a>
-  <Sidebar.Root id="mailbox-sidebar" inert={!sidebarOpen} variant="inset" class="bg-transparent motion-reduce:transition-none">
+  <Sidebar.Root id="mailbox-sidebar" inert={!sidebarOpen} variant="inset" class="bg-transparent windows-sidebar-surface motion-reduce:transition-none">
     <div class="h-8 shrink-0 select-none" data-tauri-drag-region aria-hidden="true"></div>
     <Sidebar.Content class={desktopSidebarContentClass}>
       <Sidebar.Group class="p-0">
@@ -2108,7 +2113,7 @@
       />
     {/if}
   </Sidebar.Inset>
-  <div class="fixed top-2 left-[92px] z-20 flex text-muted-foreground">
+  <div class="mailbox-window-navigation fixed top-2 left-[92px] z-20 flex text-muted-foreground">
     <Sidebar.Trigger id="mailbox-sidebar-toggle" aria-controls="mailbox-sidebar" aria-keyshortcuts="Meta+B Control+B" class="text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground" aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"} aria-expanded={sidebarOpen} />
     <Button variant="ghost" size="icon-sm" aria-label="Go back" onclick={() => history.back()}><ChevronLeft /></Button>
     <Button variant="ghost" size="icon-sm" aria-label="Go forward" onclick={() => history.forward()}><ChevronRight /></Button>

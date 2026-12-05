@@ -15,9 +15,29 @@
 	body {
 		color: var(--foreground);
 	}
+	body.windows-tauri header[data-tauri-drag-region],
+	body.windows-tauri [role="toolbar"][data-tauri-drag-region] {
+		padding-right: 138px;
+	}
+	body.windows-tauri .windows-sidebar-surface {
+		background-color: color-mix(in srgb, var(--sidebar) 92%, transparent);
+	}
+	@supports not (background-color: color-mix(in srgb, black 92%, transparent)) {
+		body.windows-tauri .windows-sidebar-surface {
+			background-color: var(--sidebar);
+		}
+	}
 	html {
 		@apply font-sans;
 	}
+}
+
+body.windows-tauri .mailbox-window-navigation {
+	left: 16px;
+}
+
+body.windows-tauri #mailbox-main {
+	margin-top: 32px;
 }
 
 :root {

@@ -1,8 +1,13 @@
 mod telemetry;
 
 use tauri_plugin_dialog::DialogExt;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Manager;
+#[cfg(target_os = "windows")]
+use tauri::{
+    Emitter,
+    menu::{MenuBuilder, SubmenuBuilder},
+};
 
 #[tauri::command]
 async fn save_account_export(window: tauri::WebviewWindow, data: String) -> Result<bool, String> {
@@ -89,6 +94,38 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(telemetry::Telemetry::default())
         .invoke_handler(tauri::generate_handler![system_fonts, session_credentials, save_account_export, telemetry::analytics_preference, telemetry::set_analytics_preference, telemetry::record_desktop_active, telemetry::record_mail_feature, telemetry::record_mailbox_connection, telemetry::record_first_inbox_load]);
+
+    #[cfg(target_os = "windows")]
+    let builder = builder
+        .setup(|app| {
+            let handle = app.handle();
+            let file_menu = SubmenuBuilder::new(handle, "File")
+                .text("new-message", "New message")
+                .separator()
+                .text("exit", "Exit")
+                .build()?;
+            let menu = MenuBuilder::new(handle).item(&file_menu).build()?;
+            app.set_menu(menu)?;
+
+            let window = app.get_webview_window("main").ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "Main window was not created")
+            })?;
+            window.set_decorations(false)?;
+            Ok(())
+        })
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "new-message" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    if let Err(error) = window.emit("mailbit-menu-new-message", ()) {
+                        eprintln!("Could not send the New message menu event: {error}");
+                    }
+                } else {
+                    eprintln!("Could not open a new message because the main window is unavailable.");
+                }
+            }
+            "exit" => app.exit(0),
+            _ => {}
+        });
 
     #[cfg(target_os = "macos")]
     let builder = builder.on_window_event(|window, event| {
