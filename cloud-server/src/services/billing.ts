@@ -4,7 +4,7 @@ import { aiBudget, aiCharge, billingAccount } from "../db/app-schema";
 import { db } from "../db/client";
 
 export const plans = {
-  free: { name: "Free", monthlyPriceCents: 0, aiMicros: 1_000_000, rank: 0 },
+  free: { name: "Free", monthlyPriceCents: 0, aiMicros: 2_000_000, rank: 0 },
   plus: { name: "Plus", monthlyPriceCents: 1000, aiMicros: 5_000_000, rank: 1 },
   pro: { name: "Pro", monthlyPriceCents: 3000, aiMicros: 10_000_000, rank: 2 },
 } as const;

@@ -135,7 +135,7 @@ identity.
 
 ### Billing and AI allowances
 
-Free includes $1 of AI usage per month. Plus costs $10/month and includes $5,
+Free includes $2 of AI usage per month. Plus costs $10/month and includes $5,
 and Pro costs $30/month and includes $10. Allowances are per Mailbit user,
 reset at midnight UTC on the first of each month, and do not roll over.
 Upgrades increase the current month's allowance without resetting usage.

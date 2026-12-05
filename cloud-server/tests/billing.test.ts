@@ -13,8 +13,8 @@ test("AI requests across operations share a budget and reserve before making con
   await db.insert(user).values({ id, name: "Quota test", email: `${id}@example.test` });
   const oldClassMax = process.env.AI_CLASSIFICATION_MAX_MICROS;
   const oldProposalMax = process.env.AI_PROPOSAL_MAX_MICROS;
-  process.env.AI_CLASSIFICATION_MAX_MICROS = "600000";
-  process.env.AI_PROPOSAL_MAX_MICROS = "600000";
+  process.env.AI_CLASSIFICATION_MAX_MICROS = "1100000";
+  process.env.AI_PROPOSAL_MAX_MICROS = "1100000";
   const started = Promise.withResolvers<void>();
   const response = Promise.withResolvers<{ providerMetadata: { gateway: { cost: string } } }>();
   try {
@@ -33,7 +33,7 @@ test("AI requests across operations share a budget and reserve before making con
     response.resolve({ providerMetadata: { gateway: { cost: "0.10" } } });
     await running;
     await proposed();
-    expect(await billingStatus(id)).toMatchObject({ plan: "free", usedMicros: 400000, limitMicros: 1000000 });
+    expect(await billingStatus(id)).toMatchObject({ plan: "free", usedMicros: 400000, limitMicros: 2000000 });
 
     await expect(requirePlan(id, "plus")).rejects.toMatchObject({ status: 403 });
     await db.update(billingAccount).set({ plan: "plus", paidUntil: new Date(Date.now() + 60_000) })
@@ -44,7 +44,7 @@ test("AI requests across operations share a budget and reserve before making con
 
     await expect(withAiBilling(id, "classification", async () => ({ providerMetadata: undefined })))
       .rejects.toMatchObject({ status: 503 });
-    expect((await billingStatus(id)).usedMicros).toBe(1000000);
+    expect((await billingStatus(id)).usedMicros).toBe(1500000);
     await db.update(billingAccount).set({ paidUntil: new Date(0) }).where(eq(billingAccount.userId, id));
     await expect(requirePlan(id, "plus")).rejects.toMatchObject({ status: 403 });
   } finally {
@@ -72,7 +72,7 @@ test("billing starts at Free, requires a bearer session, and rejects unsigned St
     const headers = { Authorization: `Bearer ${session.token}` };
     const result = await app.request("/v1/billing", { headers });
     expect(result.status).toBe(200);
-    expect(await result.json()).toMatchObject({ plan: "free", usedMicros: 0, limitMicros: 1_000_000 });
+    expect(await result.json()).toMatchObject({ plan: "free", usedMicros: 0, limitMicros: 2_000_000 });
     Object.assign(process.env, config);
     const payload = JSON.stringify({ type: "customer.subscription.deleted", data: { object: { customer: "cus_unknown" } } });
     const webhook = (signature?: string) => app.request("/webhooks/stripe", {
