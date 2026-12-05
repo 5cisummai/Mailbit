@@ -6,6 +6,7 @@ import { billingAccount } from "../src/db/app-schema";
 import { user } from "../src/db/auth-schema";
 import { db } from "../src/db/client";
 import { billingStatus, requirePlan, withAiBilling } from "../src/services/billing";
+import { createTestSession } from "./session";
 
 test("AI requests across operations share a budget and reserve before making concurrent calls", async () => {
   const id = crypto.randomUUID();
@@ -57,16 +58,8 @@ test("AI requests across operations share a budget and reserve before making con
 }, 10_000);
 
 test("billing starts at Free, requires a bearer session, and rejects unsigned Stripe events", async () => {
-  const id = crypto.randomUUID();
-  const email = `${id}@example.test`;
   expect((await app.request("/v1/billing")).status).toBe(401);
-  const signup = await app.request("/api/auth/sign-up/email", {
-    method: "POST",
-    headers: { "content-type": "application/json", origin: "http://localhost:1420" },
-    body: JSON.stringify({ email, name: "Billing test", password: "disposable-password" }),
-  });
-  expect(signup.status).toBe(200);
-  const session = await signup.json() as { token: string; user: { id: string } };
+  const session = await createTestSession({ name: "Billing test" });
   const config = {
     STRIPE_SECRET_KEY: "sk_test_fixture",
     STRIPE_WEBHOOK_SECRET: "whsec_fixture",

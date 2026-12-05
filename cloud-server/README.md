@@ -148,8 +148,8 @@ Subscriptions renew separately on the Stripe billing date.
    `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`,
    `customer.subscription.updated`, and `customer.subscription.deleted`.
    Configure portal downgrades and cancellations for the end of the paid period.
-3. Configure `AI_CLASSIFICATION_MAX_MICROS` and `AI_PROPOSAL_MAX_MICROS` on both
-   API and worker using conservative per-request upper bounds for the enabled
+3.    Configure `AI_CLASSIFICATION_MAX_MICROS` and `AI_PROPOSAL_MAX_MICROS` on the
+   API using conservative per-request upper bounds for the enabled
    models and routing policy. One dollar equals 1,000,000 microdollars. AI
    requests require these bounds. Recheck them before changing model pricing,
    routing, or input and output limits.
@@ -170,21 +170,22 @@ over-bound charges before raising quota or switching models.
 
 #### Categorization
 
-Push the local schema before starting the API and worker. Use an AI Gateway project
+Push the local schema before starting the API. Use an AI Gateway project
 with Gateway-managed provider credentials (no BYOK). Run
 `bun src/probe-categorization.ts` to compare Jev and d1.2 and test the proposal
 model on synthetic emails.
-The probe and worker use the AI SDK's built-in Gateway authentication.
+The probe and in-process worker use the AI SDK's built-in Gateway authentication.
 For local OIDC, the SDK can use a Vercel CLI-linked project to resolve and
 refresh development credentials. No manual token export is needed.
-The worker defaults to `typesafe-ai/jev`; `CATEGORIZATION_MODEL` can override it
+Categorization defaults to `typesafe-ai/jev`; `CATEGORIZATION_MODEL` can override it
 with another model that meets both privacy requirements.
 Proposals use `CATEGORIZATION_PROPOSAL_MODEL` (default `openai/gpt-4.1-mini`).
 Gateway lists OpenAI as supporting both policies, but actual availability depends
 on the model, account and region; verify with the probe. ZDR requires an eligible
 Gateway account. Never use BYOK without independently ensuring both guarantees:
 Gateway does not enforce the no-training filter on BYOK.
-Run `bun src/categorization-worker.ts` alongside the API with the same database.
+The API process runs the categorization worker loops in-process. Optional
+standalone runs still work with `bun src/categorization-worker.ts`.
 Both ZDR and no prompt training are required
 for every decision and proposal; there is no fallback to a less restrictive request.
 
@@ -203,22 +204,22 @@ state for background intake. Completed classifications and manual overrides are
 stored per view in Mailbit. Categorization never writes provider labels.
 
 Queued excerpts live in dedicated memory-only Redis for at most two hours
-from fetch time. Set `CATEGORIZATION_REDIS_URL` on the API and the worker.
+from fetch time. Set `CATEGORIZATION_REDIS_URL` on the API.
 Provision Redis with snapshots and append-only persistence disabled, no backups
 or persistent volumes, and restrict access to the Mailbit services. The Redis
 connection checks the persistence settings. Ensure infrastructure snapshots
 and crash dumps exclude this instance. Postgres stores job metadata and
 category results, and AI Filter proposals still process inbox samples in memory.
 
-If your local database still has the old summary column, stop the API and worker
+If your local database still has the old summary column, stop the API
 before pushing the current schema. The push drops that column. Existing saved
 categories and overrides remain available. Stop and re-enable categorization
 to discard old unfinished jobs and start a new backfill. Existing backups and
 recovery logs may still contain old summaries.
 
-To roll out incoming sync, set `CATEGORIZATION_INCOMING_SYNC=true` on both the
-API and worker and give both processes the same database and Better Auth
-configuration. Set `CATEGORIZATION_WEBHOOK_ORIGIN` to the public HTTPS API origin
+To roll out incoming sync, set `CATEGORIZATION_INCOMING_SYNC=true` on the API
+with the same database and Better Auth configuration.
+Set `CATEGORIZATION_WEBHOOK_ORIGIN` to the public HTTPS API origin
 and `CATEGORIZATION_WEBHOOK_SECRET` to a stable random secret of at least 32
 characters for Microsoft Graph client-state validation. Graph validates
 `POST /webhooks/categorization/outlook` when the worker creates a subscription.

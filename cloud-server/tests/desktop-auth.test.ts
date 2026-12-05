@@ -1,6 +1,21 @@
 import { expect, test } from "bun:test";
 import app from "../src/app";
 
+test("email and password sign-up and sign-in are disabled", async () => {
+  const headers = { "content-type": "application/json", origin: "http://localhost:1420" };
+  const body = JSON.stringify({
+    email: `${crypto.randomUUID()}@example.test`,
+    name: "Should Fail",
+    password: "temporary-password-123",
+  });
+  expect((await app.request("/api/auth/sign-up/email", { method: "POST", headers, body })).status).toBe(404);
+  expect((await app.request("/api/auth/sign-in/email", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ email: "nobody@example.test", password: "temporary-password-123" }),
+  })).status).toBe(404);
+});
+
 test("desktop OAuth start is single-use and handoff secrets are required", async () => {
   const oldClientId = process.env.GOOGLE_CLIENT_ID;
   const oldClientSecret = process.env.GOOGLE_CLIENT_SECRET;

@@ -1,5 +1,6 @@
 import { serve } from "bun";
 import app from "./app";
+import { startCategorizationWorker } from "./categorization-worker";
 import { clientIP } from "./middleware/rate-limit";
 
 const port = Number(process.env.PORT ?? 3000);
@@ -19,3 +20,5 @@ serve({
   },
   port,
 });
+
+startCategorizationWorker();

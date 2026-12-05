@@ -177,15 +177,6 @@ async function sendRequest<T>(path: string, options: RequestInit, token: string 
   return data as T;
 }
 
-export async function signIn(email: string, password: string, name?: string) {
-  const result = await request<{ token: string }>(name === undefined ? "/api/auth/sign-in/email" : "/api/auth/sign-up/email", {
-    method: "POST",
-    body: JSON.stringify({ email, password, ...(name === undefined ? {} : { name }) }),
-  });
-  if (!result.token) throw new Error("Sign-in did not return a session.");
-  await saveSession(result.token);
-}
-
 export async function signInWithProvider(provider: "google" | "microsoft", signal?: AbortSignal, onSaving?: () => void) {
   // Open the window synchronously in the web preview so browsers allow the popup.
   const native = isTauri();

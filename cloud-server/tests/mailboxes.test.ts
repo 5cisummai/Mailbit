@@ -8,8 +8,8 @@ import { categorizationBackfill, categorizationItem, categorizationMailbox, cate
 import { beginCategorization, categoryResults, categorySnapshot, enqueue, runBackfillOnce, runCategorizationOnce, stopCategorization } from "../src/services/categorization-jobs";
 import { taxonomyVersion, type Category } from "../src/services/categorization";
 import { createImageHandler } from "../../remote-proxy/src/index";
+import { createTestSession } from "./session";
 
-const email = `mailbox-test-${crypto.randomUUID()}@example.test`;
 let userId = "";
 let sessionToken = "";
 const googleId = crypto.randomUUID();
@@ -17,9 +17,7 @@ const microsoftId = crypto.randomUUID();
 const originalFetch = globalThis.fetch;
 
 beforeAll(async () => {
-  const response = await app.request("/api/auth/sign-up/email", { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:1420" }, body: JSON.stringify({ email, name: "Mailbox Test", password: "temporary-password-123" }) });
-  const result = await response.json() as any;
-  if (!response.ok) throw new Error(`Test account creation failed: ${response.status}`);
+  const result = await createTestSession({ name: "Mailbox Test" });
   userId = result.user.id;
   sessionToken = result.token;
   await db.insert(account).values([

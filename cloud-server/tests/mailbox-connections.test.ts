@@ -3,18 +3,11 @@ import { eq } from "drizzle-orm";
 import app from "../src/app";
 import { account, user } from "../src/db/auth-schema";
 import { db } from "../src/db/client";
+import { createTestSession } from "./session";
 
 async function signup() {
-  const response = await app.request("/api/auth/sign-up/email", {
-    method: "POST",
-    headers: { origin: "http://localhost:1420", "content-type": "application/json" },
-    body: JSON.stringify({
-      name: "Mailbit user", email: `${crypto.randomUUID()}@login.example.test`, password: "test-password-123",
-    }),
-  });
-  expect(response.status).toBe(200);
-  const result = await response.json() as { user: { id: string }; token: string };
-  return { ...result.user, headers: { authorization: `Bearer ${result.token}`, "content-type": "application/json" } };
+  const result = await createTestSession({ name: "Mailbit user" });
+  return { id: result.user.id, headers: result.headers };
 }
 
 test("two Gmail grants stay distinct, reconnect preserves the mailbox ID, and sending uses that ID", async () => {

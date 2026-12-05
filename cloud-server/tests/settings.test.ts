@@ -4,18 +4,13 @@ import app from "../src/app";
 import { userSettings } from "../src/db/app-schema";
 import { user } from "../src/db/auth-schema";
 import { db } from "../src/db/client";
+import { createTestSession } from "./session";
 
 const users: { id: string; token: string }[] = [];
 
 beforeAll(async () => {
   for (let i = 0; i < 2; i++) {
-    const response = await app.request("/api/auth/sign-up/email", {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: "http://localhost:1420" },
-      body: JSON.stringify({ email: `settings-${crypto.randomUUID()}@example.test`, name: "Settings Test", password: "temporary-password-123" }),
-    });
-    if (!response.ok) throw new Error(`Test account creation failed: ${response.status}`);
-    const result = await response.json() as { user: { id: string }; token: string };
+    const result = await createTestSession({ name: "Settings Test" });
     users.push({ id: result.user.id, token: result.token });
   }
 });

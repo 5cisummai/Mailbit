@@ -3,7 +3,6 @@ import { runBackfillOnce, runCategorizationOnce } from "./services/categorizatio
 import { incomingSyncEnabled, runIncomingSyncOnce } from "./services/categorization-sync";
 
 const model = process.env.CATEGORIZATION_MODEL || "typesafe-ai/jev";
-const priority = { incomingStreak: 0 };
 
 async function drain(name: string, runOnce: () => Promise<boolean>) {
   while (true) {
@@ -16,11 +15,19 @@ async function drain(name: string, runOnce: () => Promise<boolean>) {
   }
 }
 
-diagnostic("categorization.worker_started", { redisConfigured: !!process.env.CATEGORIZATION_REDIS_URL, incomingSync: incomingSyncEnabled() });
+/** Run categorization drains in-process alongside the API. Safe to call once at startup. */
+export function startCategorizationWorker() {
+  const priority = { incomingStreak: 0 };
+  diagnostic("categorization.worker_started", {
+    redisConfigured: !!process.env.CATEGORIZATION_REDIS_URL,
+    incomingSync: incomingSyncEnabled(),
+  });
+  const tasks = [
+    drain("classification jobs", () => runCategorizationOnce(model, undefined, priority)),
+    drain("backfill jobs", runBackfillOnce),
+  ];
+  if (incomingSyncEnabled()) tasks.push(drain("mailbox sync", runIncomingSyncOnce));
+  void Promise.all(tasks);
+}
 
-const tasks = [
-  drain("classification jobs", () => runCategorizationOnce(model, undefined, priority)),
-  drain("backfill jobs", runBackfillOnce),
-];
-if (incomingSyncEnabled()) tasks.push(drain("mailbox sync", runIncomingSyncOnce));
-await Promise.all(tasks);
+if (import.meta.main) startCategorizationWorker();

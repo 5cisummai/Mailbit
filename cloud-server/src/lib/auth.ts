@@ -17,15 +17,22 @@ export const auth = betterAuth({
     schema,
   }),
   plugins: [bearer()],
-  disabledPaths: ["/get-access-token", "/refresh-token", "/link-social"],
+  disabledPaths: [
+    "/get-access-token",
+    "/refresh-token",
+    "/link-social",
+    "/sign-up/email",
+    "/sign-in/email",
+    "/change-password",
+    "/request-password-reset",
+    "/reset-password",
+    "/verify-password",
+  ],
   account: {
     encryptOAuthTokens: true,
     updateAccountOnSignIn: false,
     accountLinking: { disableImplicitLinking: true },
     additionalFields: { mailboxEmail: { type: "string", required: false, input: false, returned: false } },
-  },
-  emailAndPassword: {
-    enabled: true,
   },
   socialProviders: {
     google: GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET
