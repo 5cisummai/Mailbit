@@ -16,5 +16,6 @@
 
 - Only prepare or create a release when the user explicitly says it is ready for release. Routine builds, installs, commits, and pushes do not authorize bumping the release version, creating or pushing a release tag, triggering the release workflow, or publishing a draft.
 - Follow [the desktop release runbook](apps/desktop/RELEASING.md). Bump the version in `apps/desktop/src-tauri/tauri.conf.json` before tagging, and make sure the matching `app-v<version>` tag points to the intended source commit.
+- Update the [marketing site changelog](marketing/src/routes/changelog/+page.svelte) for every desktop release before tagging. Label unsigned builds as test builds.
 - Tag pushes run the signed release workflow. It verifies the notarized macOS installer and updater feed in a draft. Publish the verified draft manually for a production release.
 - For testing without Apple credentials, manually run **Desktop release** on the matching tag with `unsigned_macos` selected. The workflow uploads only the universal DMG to a separate draft prerelease. Keep unsigned builds out of the production updater feed.

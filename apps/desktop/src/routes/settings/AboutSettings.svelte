@@ -3,6 +3,8 @@
   import { goto } from "$app/navigation";
   import { getVersion } from "@tauri-apps/api/app";
   import { isTauri } from "@tauri-apps/api/core";
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { toast } from "svelte-sonner";
   import { Button } from "$lib/components/ui/button";
   import * as Item from "$lib/components/ui/item";
   import { diagnosticPlatform, formatDiagnostics, readAppVersion, type DiagnosticPlatform } from "$lib/settings/about";
@@ -44,6 +46,12 @@
     void loadVersion();
     return () => { mounted = false; };
   });
+
+  function openLegalLink(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
+    if (!isTauri()) return;
+    event.preventDefault();
+    void openUrl(event.currentTarget.href).catch(() => toast.error("Could not open the link."));
+  }
 
   async function copyDiagnostics() {
     copyStatus = "";
@@ -116,11 +124,11 @@
     <h2 id="legal-heading" class="text-sm font-medium text-muted-foreground">Legal</h2>
     <Item.Group class="overflow-hidden rounded-xl bg-card text-card-foreground shadow-xs ring-1 ring-foreground/10">
       <Item.Root size="sm" role="listitem" class="rounded-none">
-        <Item.Content><Item.Title><a href="#">Privacy Policy</a></Item.Title></Item.Content>
+        <Item.Content><Item.Title><a href="https://www.getmailbit.app/privacy" target="_blank" rel="noopener noreferrer" onclick={openLegalLink}>Privacy Policy</a></Item.Title></Item.Content>
       </Item.Root>
       <Item.Separator />
       <Item.Root size="sm" role="listitem" class="rounded-none">
-        <Item.Content><Item.Title><a href="#">Terms of Service</a></Item.Title></Item.Content>
+        <Item.Content><Item.Title><a href="https://www.getmailbit.app/terms" target="_blank" rel="noopener noreferrer" onclick={openLegalLink}>Terms of Service</a></Item.Title></Item.Content>
       </Item.Root>
     </Item.Group>
   </section>
