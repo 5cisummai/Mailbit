@@ -17,7 +17,7 @@
   function emailDocument() {
     return `<!doctype html><html lang="en" style="overflow: hidden !important"><head>
     <meta charset="utf-8">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; img-src blob:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
     <style>:root { color-scheme: light dark; } body { margin: 0; font: 14px/1.6 system-ui, sans-serif; overflow-wrap: anywhere; zoom: ${textScale}; } h2:first-child { margin-top: 0; } a[role="link"] { color: #2563eb; text-decoration: underline; cursor: pointer; }</style>
     </head><body data-mailbit-message style="display: flow-root !important"></body></html>`;
   }
@@ -36,7 +36,7 @@
       const template = doc.createElement("template");
       template.innerHTML = html;
       template.content.querySelectorAll(
-        "meta, base, link, iframe, frame, object, embed, portal, fencedframe, svg, math, template, audio, video, source, track, input",
+        "meta, base, link, script, iframe, frame, object, embed, portal, fencedframe, svg, math, template, audio, video, source, track, input",
       ).forEach((element) => element.remove());
       template.content.querySelectorAll("form").forEach((form) => form.replaceWith(...form.childNodes));
 
@@ -192,4 +192,5 @@
     </button>
   </div>
 {/if}
-<iframe title="HTML message body" sandbox="allow-same-origin" class="block h-px w-full border-0" {@attach renderEmail}></iframe>
+<!-- WebKit requires allow-scripts for the parent-owned listeners. The frame CSP forbids email scripts. -->
+<iframe title="HTML message body" sandbox="allow-same-origin allow-scripts" class="block h-px w-full border-0" {@attach renderEmail}></iframe>
