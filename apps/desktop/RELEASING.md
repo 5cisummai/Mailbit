@@ -41,6 +41,11 @@ prerelease. The draft does not contain an updater feed and does not replace the
 signed release. These test builds are not notarized and Gatekeeper may block them.
 Tag pushes and manual runs without the option still require signing.
 
+For an unsigned Windows x64 test installer, dispatch **Windows x64 test build**
+on the default branch with the matching source tag. CI uploads an NSIS installer
+as a workflow artifact. Attach it to the matching test draft in the downloads
+repository. The installer uses the production API and has updates disabled.
+
 For a signed release:
 
 1. Bump the desktop app version in `src-tauri/tauri.conf.json`. Use a version higher than any previously distributed build.

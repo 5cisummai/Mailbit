@@ -1,0 +1,72 @@
+name: Windows x64 test build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Desktop release tag to build (app-vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+        shell: pwsh
+    env:
+      SOURCE_TAG: ${{ inputs.source_tag }}
+      VITE_API_URL: ${{ vars.VITE_API_URL }}
+      VITE_DESKTOP_UPDATER: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.source_tag }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Configure unsigned Windows build
+        run: |
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($config.version -notmatch '^\d+\.\d+\.\d+$' -or $env:SOURCE_TAG -cne "app-v$($config.version)") {
+            throw "Source tag must match the desktop app version."
+          }
+          if ($env:VITE_API_URL -notmatch '^https://[^/]+') {
+            throw "Set VITE_API_URL to the HTTPS Mailbit API URL."
+          }
+          '{"bundle":{"createUpdaterArtifacts":false,"icon":["icons/icon.ico"]}}' |
+            Set-Content src-tauri/tauri.windows-test.generated.json
+      - name: Build unsigned x64 NSIS installer
+        run: |
+          bun install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          bun tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.windows-test.generated.json
+      - name: Verify installer and app architecture
+        run: |
+          $target = "src-tauri/target/x86_64-pc-windows-msvc/release"
+          $installers = @(Get-ChildItem "$target/bundle/nsis/*_x64-setup.exe" -File)
+          if ($installers.Count -ne 1) { throw "Expected one Windows x64 installer." }
+          $executables = @(Get-ChildItem "$target/*.exe" -File)
+          if ($executables.Count -ne 1) { throw "Expected one Windows app executable." }
+          $reader = [IO.BinaryReader]::new($executables[0].OpenRead())
+          try {
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw "Invalid executable header." }
+            $reader.BaseStream.Position = 0x3C
+            $reader.BaseStream.Position = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+              throw "Expected an x64 Windows executable."
+            }
+          } finally {
+            $reader.Dispose()
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mailbit-windows-x64
+          path: apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*_x64-setup.exe
+          if-no-files-found: error
