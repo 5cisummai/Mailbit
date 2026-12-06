@@ -94,10 +94,6 @@
 	</div>
 
 	<div class="relative flex min-h-[24rem] items-center justify-center overflow-hidden bg-muted/40 px-6 py-10 sm:px-10">
-		<div
-			aria-hidden="true"
-			class="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,#d4d4d4_1px,transparent_1px)] [background-size:18px_18px] opacity-50"
-		></div>
 		<Card.Root class="relative w-full max-w-md overflow-hidden rounded-2xl p-0 shadow-sm [--card-spacing:0]">
 			<Card.Header class="border-b border-border px-4 py-3">
 				<Card.Title class="text-sm font-medium">{activeCase.panelTitle}</Card.Title>
