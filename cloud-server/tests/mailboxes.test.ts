@@ -1,3 +1,4 @@
+import { createMailbitAgent } from "../src/services/agent-service";
 import { ruleConfig, runIncomingEmailRule } from "../src/services/rule-runner";
 import { invokeCapability } from "../src/services/capabilities";
 import { embeddingInputs, enqueueMailEmbeddings } from "../src/services/semantic-mail";
@@ -32,6 +33,9 @@ beforeAll(async () => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     if (url.hostname === "gmail.googleapis.com") {
       if (new Headers(init?.headers).get("authorization") !== "Bearer test-google-token") throw new Error("Wrong Gmail token");
+      if (url.pathname.endsWith("/messages/older-invoice/attachments/body-part")) {
+        return Response.json({ data: Buffer.from("<p>Invoice total: <strong>$125</strong></p>").toString("base64url") });
+      }
       if (url.pathname.endsWith("/messages/m1/attachments/attachment-1")) {
         return Response.json({ data: Buffer.from([0, 255, 17]).toString("base64url") });
       }
@@ -52,7 +56,7 @@ beforeAll(async () => {
       }
       if (url.pathname.endsWith("/modify") || url.pathname.endsWith("/trash")) return new Response(null, { status: 204 });
       const id = url.pathname.split("/").pop()!;
-      return Response.json({ id, internalDate: "1700000000000", snippet: "Hello", labelIds: id === "star1" ? ["STARRED", "UNREAD"] : ["UNREAD", "Label_1"], payload: { headers: [{ name: "From", value: "LinkedIn <messages-noreply@linkedin.com>" }, { name: "To", value: "You <you@example.com>" }, { name: "Subject", value: id === "s1" ? "Sent test" : "Test" }], mimeType: "multipart/mixed", parts: [{ mimeType: "text/plain", body: { data: Buffer.from("Message body").toString("base64url") } }, { filename: "report.pdf", mimeType: "application/pdf", body: { attachmentId: "attachment-1" } }] } });
+      return Response.json({ id, internalDate: "1700000000000", snippet: "Hello", labelIds: id === "star1" ? ["STARRED", "UNREAD"] : ["UNREAD", "Label_1"], payload: { headers: [{ name: "From", value: "LinkedIn <messages-noreply@linkedin.com>" }, { name: "To", value: "You <you@example.com>" }, { name: "Subject", value: id === "s1" ? "Sent test" : "Test" }], mimeType: "multipart/mixed", parts: [id === "older-invoice" ? { mimeType: "text/html", body: { attachmentId: "body-part" } } : { mimeType: "text/plain", body: { data: Buffer.from("Message body").toString("base64url") } }, { filename: "report.pdf", mimeType: "application/pdf", body: { attachmentId: "attachment-1" } }] } });
     }
     if (url.hostname === "graph.microsoft.com") {
       if (new Headers(init?.headers).get("authorization") !== "Bearer test-graph-token") throw new Error("Wrong Graph token");
@@ -123,6 +127,64 @@ test("capability dispatch fails closed for invalid input, grants, ownership and 
     .rejects.toMatchObject({ code: "CAPABILITY_UNAVAILABLE" });
   await expect(invokeCapability(context, "email.createDraft", [{ to: [], subject: "", body: "", replyTo: "m1" }]))
     .rejects.toMatchObject({ code: "CAPABILITY_UNAVAILABLE" });
+});
+
+test("agent code reads selected message content through the mailbox capability grants", async () => {
+  const readSubject = { code: 'async () => (await mailbit.email.get(selection.emailIds[0])).subject' };
+  const options = { toolCallId: "agent-code", messages: [], context: {} };
+  const scope = { mailboxId: googleId, selectedEmailIds: ["m1"], hasGrant: () => true };
+  const run = createMailbitAgent("test/model", userId, scope).tools.run_code.execute!;
+  expect(await run(readSubject, options)).toEqual({ result: "Test" });
+
+  const denied = createMailbitAgent("test/model", userId, {
+    ...scope, hasGrant: (grant) => grant === "email.read" || grant === "email.read.metadata",
+  }).tools.run_code.execute!;
+  expect(await denied(readSubject, options)).toHaveProperty("error");
+  const foreign = createMailbitAgent("test/model", crypto.randomUUID(), scope).tools.run_code.execute!;
+  expect(await foreign(readSubject, options)).toHaveProperty("error");
+});
+
+test("agent keyword search uses the authorized mailbox without a selection", async () => {
+  const query = { code: 'async () => (await mailbit.email.search("old invoice")).map(({ id }) => id)' };
+  const options = { toolCallId: "agent-search", messages: [], context: {} };
+  const scope = { mailboxId: googleId, selectedEmailIds: [], hasGrant: () => true };
+  const activity: import("../src/db/app-schema").AgentActivity[] = [];
+  const run = createMailbitAgent("test/model", userId, scope, (event) => activity.push(event)).tools.run_code.execute!;
+  expect(await run(query, options)).toEqual({ result: ["older-invoice"] });
+  expect(activity).toMatchObject([
+    { action: "code", status: "running", code: query.code },
+    { action: "search", status: "running", query: "old invoice" },
+    {
+      action: "search", status: "done", query: "old invoice", count: 1,
+      preview: [{ subject: "Test", sender: "messages-noreply@linkedin.com" }],
+    },
+    { action: "code", status: "done", code: query.code },
+  ]);
+
+  expect(await run({ code: `async () => {
+    const [match] = await mailbit.email.search("old invoice");
+    const email = await mailbit.email.read(match.id);
+    return { date: match.receivedAt, body: email.body, hasAttachments: email.hasAttachments };
+  }` }, options)).toEqual({
+    result: { date: "2023-11-14T22:13:20.000Z", body: "Invoice total: $125", hasAttachments: true },
+  });
+  expect(activity.at(-2)).toMatchObject({
+    action: "read", status: "done",
+    preview: [{ receivedAt: "2023-11-14T22:13:20.000Z", snippet: "Invoice total: $125" }],
+  });
+
+  const denied = createMailbitAgent("test/model", userId, {
+    ...scope, hasGrant: (grant) => grant === "email.search",
+  }).tools.run_code.execute!;
+  expect(await denied(query, options)).toEqual({ error: "The mail provider denied access. Check the mailbox connection." });
+  expect(await run({ code: 'async () => mailbit.email.search(" ")' }, options)).toEqual({ error: "Invalid mail tool arguments. Search requires a query of 2 to 250 characters." });
+  const outlook = { userId, mailboxId: microsoftId, headers: new Headers(headers()), hasGrant: () => true };
+  expect(await invokeCapability(outlook, "email.search", ["old invoice"])).toMatchObject([
+    { id: "older-outlook-invoice", subject: "Old invoice", receivedAt: null },
+  ]);
+  expect(await invokeCapability(outlook, "email.read", ["g1"])).toMatchObject({
+    subject: "Graph test", receivedAt: "2025-01-01T00:00:00.000Z", body: "Graph body",
+  });
 });
 
 test("rules reject executable fields, unsupported actions and caller-controlled targets", () => {

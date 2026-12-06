@@ -1,3 +1,4 @@
+import { convert } from "html-to-text";
 import { sanitizeComposeHtml } from "./compose-html";
 import { and, eq } from "drizzle-orm";
 import { account } from "../db/auth-schema";
@@ -94,10 +95,15 @@ export function hasCapability(row: Mailbox, capability: Capability) {
   return scopes.includes(required) || scopes.includes("https://graph.microsoft.com/" + required);
 }
 
+export function isConnectedMailbox(row: Mailbox | null): row is Mailbox {
+  return !!row && (row.separateGrant || !!row.mailboxEmail || hasCapability(row, "read") ||
+    hasCapability(row, "modify") || hasCapability(row, "send"));
+}
+
 export async function ownedMailbox(userId: string, id: string): Promise<Mailbox> {
   const [row] = await db.select().from(account).where(and(eq(account.id, id), eq(account.userId, userId)));
   const mailbox = asMailbox(row);
-  if (!mailbox) throw new MailError(404, "Mailbox not found.");
+  if (!isConnectedMailbox(mailbox)) throw new MailError(404, "Mailbox not found.");
   return mailbox;
 }
 export async function providerToken(row: Mailbox, headers: Headers, capability: Capability = "read") {
@@ -235,7 +241,7 @@ function gmailMessage(data: any, includeBody: boolean): Message {
     to: recipients.map((recipient) => recipient.name),
     subject: headers.get("subject") ?? "(No subject)",
     preview: data.snippet ?? "",
-    receivedAt: new Date(Number(data.internalDate) || 0).toISOString(),
+    receivedAt: Number(data.internalDate) > 0 ? new Date(Number(data.internalDate)).toISOString() : "",
     unread: labelIds.includes("UNREAD"),
     starred: labelIds.includes("STARRED"),
     hasAttachments: gmailHasAttachments(data.payload),
@@ -294,6 +300,52 @@ async function fetchMessage(row: Mailbox, token: string, id: string, mode: "meta
 export async function loadMessage(row: Mailbox, token: string, id: string, full = false): Promise<Message> {
   const data = await fetchMessage(row, token, id, full ? "full" : "summary");
   return row.providerId === "google" ? gmailMessage(data, full) : graphMessage(data, full);
+}
+
+export function messageSearchResult(message: Message) {
+  const date = Date.parse(message.receivedAt);
+  return {
+    id: message.id,
+    threadId: message.conversationId ?? message.id,
+    from: { address: message.senderEmail ?? "", name: message.sender },
+    subject: message.subject,
+    receivedAt: Number.isFinite(date) ? new Date(date).toISOString() : null,
+    isRead: !message.unread,
+    isStarred: message.starred,
+    hasAttachments: message.hasAttachments,
+  };
+}
+
+export async function readMessageContent(row: Mailbox, headers: Headers | undefined, id: string) {
+  const token = await mailActionToken(row, headers, "read");
+  const data = await fetchMessage(row, token, id, "full");
+  const google = row.providerId === "google";
+  if (google) {
+    // Gmail can store the message's text parts separately from its MIME tree.
+    async function hydrateBodyParts(part: any): Promise<void> {
+      if (!part || gmailPartAttachment(part)) return;
+      const body = part.body;
+      if ((part.mimeType === "text/plain" || part.mimeType === "text/html") &&
+        !body?.data && typeof body?.attachmentId === "string" && validId(body.attachmentId)) {
+        const url = `${gmailBase}/${encodeURIComponent(id)}/attachments/${encodeURIComponent(body.attachmentId)}`;
+        const payload = await providerFetch(url, token);
+        if (typeof payload?.data !== "string") throw new MailError(502, "The provider did not return the message body.");
+        body.data = payload.data;
+      }
+      await Promise.all((part.parts ?? []).map(hydrateBodyParts));
+    }
+    await hydrateBodyParts(data.payload);
+  }
+  const message = google ? gmailMessage(data, true) : graphMessage(data, true);
+  const body = message.body?.trim() ? message.body : message.html ? convert(message.html, {
+    wordwrap: false,
+    selectors: [
+      { selector: "img", format: "skip" },
+      { selector: "script", format: "skip" },
+      { selector: "style", format: "skip" },
+    ],
+  }) : message.body ?? "";
+  return { ...messageSearchResult(message), to: message.to ?? [], body };
 }
 
 export async function readMessageSnapshot(row: Mailbox, headers: Headers | undefined, id: string) {

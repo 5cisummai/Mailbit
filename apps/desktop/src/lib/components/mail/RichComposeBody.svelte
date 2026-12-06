@@ -2,7 +2,7 @@
   import { Editor } from "@tiptap/core";
   import StarterKit from "@tiptap/starter-kit";
   import DOMPurify from "dompurify";
-  import { Bold, CircleHelp, Italic, Link, List, ListOrdered, Paperclip, Quote, Underline } from "@lucide/svelte";
+  import { Bold, Italic, Link, List, ListOrdered, Paperclip, Quote, Underline } from "@lucide/svelte";
   import { onMount } from "svelte";
   import * as Card from "$lib/components/ui/card";
   import { Button } from "$lib/components/ui/button";
@@ -125,15 +125,6 @@
         {#if linkError}<span role="alert" class="text-sm text-destructive">Enter an HTTP, HTTPS, or mailto address.</span>{/if}
       </form>
     {/if}
-    <details class="text-xs text-muted-foreground">
-      <summary class="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 hover:bg-muted">
-        <CircleHelp size={14} aria-hidden="true" /> Markdown shortcuts
-      </summary>
-      <p class="px-2 py-1 leading-6">
-        Type <code>**bold**</code> or <code>*italic*</code> to format text.
-        Start a line with <code>-</code>, <code>1.</code>, or <code>&gt;</code> and press Space for a list or quote.
-      </p>
-    </details>
   </Card.Header>
   <Card.Content class="flex-1 px-4 py-3">
     <div bind:this={element} class="compose-editor flex-1 text-sm leading-7"></div>

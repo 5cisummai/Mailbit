@@ -3,13 +3,14 @@ import { operations, requiredGrants, validateClassification } from "@mailbit/cap
 
 test("registry covers every v0.1 operation and declares sensitive grants", () => {
   expect(Object.keys(operations).sort()).toEqual([
-    "email.get", "email.categorize", "email.setPriority", "email.markRead",
+    "email.get", "email.read", "email.search", "email.categorize", "email.setPriority", "email.markRead",
     "email.archive", "email.createDraft", "category.list", "category.create",
     "task.create", "task.list", "task.complete", "scheduler.schedule",
     "scheduler.cancel", "ai.matches", "ai.classify", "storage.get",
     "storage.set", "storage.delete", "notify.send",
   ].sort());
   expect(requiredGrants("email.get")).toEqual(["email.get", "email.read.metadata"]);
+  expect(requiredGrants("email.read")).toEqual(["email.read", "email.read.metadata", "email.read.content"]);
   expect(requiredGrants("ai.matches")).toEqual(["ai.matches", "email.read.content"]);
 });
 

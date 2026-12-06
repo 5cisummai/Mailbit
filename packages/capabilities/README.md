@@ -36,3 +36,20 @@ The host owns revision approval, handler registration and execution, isolation
 and limits, account and script scoped persistence, scheduling, redelivery and
 deduplication, and delivery under the user's notification preferences. Calls
 take effect independently, and drafts require the user to send them.
+
+
+## Email search and read
+
+`mailbit.email.search(query)` runs keyword search in the current mailbox. It
+requires `email.search` and `email.read.metadata` and returns up to 20 email
+results with ID, thread ID, sender name and address, subject, received time
+(`receivedAt`, in UTC, or `null` when unavailable), read and starred states,
+and an attachment indicator. Search syntax follows the mailbox provider.
+
+`mailbit.email.read(id)` accepts a message ID from the current mailbox, including
+IDs returned by search. It requires `email.read`, `email.read.metadata`, and
+`email.read.content`. It returns the same fields plus recipient display values
+(`to`) and the full readable message body (`body`). HTML-only body text is
+converted to plain text with links. Attachments are indicated separately.
+`mailbit.email.get(id)` in the package is the metadata-only capability.
+In Agent code, `get` is an alias for `read`.

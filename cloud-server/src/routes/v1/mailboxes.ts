@@ -4,12 +4,14 @@ import { incomingSyncEnabled } from "../../services/categorization-sync";
 import { enqueueMailEmbeddings, semanticMailMatches } from "../../services/semantic-mail";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { account } from "../../db/auth-schema";
+import { categorizationItem, categorizationMailbox, mailEmbeddingJob, mailRule } from "../../db/app-schema";
 import { db } from "../../db/client";
 import { accountReference, diagnostic, diagnosticError, errorKind } from "../../lib/diagnostics";
-import { MailError, validId, ownedMailbox, hasCapability, providerToken, inboxActivity, listAttachments, downloadAttachment, loadMessage, loadConversation, listMessages, searchMessages, listLabeledMessages, listLabels, mutateMessage, createDraft, parseDraftContent, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction, type OutgoingFile } from "../../services/mail";
+import { MailError, validId, ownedMailbox, isConnectedMailbox, hasCapability, providerToken, inboxActivity, listAttachments, downloadAttachment, loadMessage, loadConversation, listMessages, searchMessages, listLabeledMessages, listLabels, mutateMessage, createDraft, parseDraftContent, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction, type OutgoingFile } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
+import { removePayloads } from "../../services/categorization-payloads";
 import { asMailbox } from "../../services/mailbox-oauth";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
 import { applyTaxonomy, beginCategorization, categorizationApplySnapshot, categorizationStatus, categorySnapshot, categoryViews, deleteCategoryView, enqueue, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
@@ -32,9 +34,7 @@ mailboxes.onError((error, c) => {
 });
 mailboxes.get("/", async (c) => {
   const rows = await db.select().from(account).where(eq(account.userId, c.get("session")!.user.id));
-  const supported = rows.map(asMailbox).filter((row): row is Mailbox =>
-    !!row && (row.separateGrant || !!row.mailboxEmail || hasCapability(row, "read") ||
-      hasCapability(row, "modify") || hasCapability(row, "send")));
+  const supported = rows.map(asMailbox).filter(isConnectedMailbox);
   return c.json({ mailboxes: await Promise.all(supported.map((row) => mailboxDetails(row, c.req.raw.headers))) });
 });
 mailboxes.get("/inbox-activity", async (c) => {
@@ -58,6 +58,33 @@ mailboxes.get("/compose-capabilities", (c) => c.json({ richText: true, ccBcc: tr
 mailboxes.get("/:mailboxId", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   return c.json({ mailbox: await mailboxDetails(row, c.req.raw.headers) });
+});
+mailboxes.delete("/:mailboxId", async (c) => {
+  const id = c.req.param("mailboxId");
+  const owner = and(eq(account.id, id), eq(account.userId, c.get("session")!.user.id));
+  const payloads = await db.transaction(async (tx) => {
+    const [accountRow] = await tx.select().from(account).where(owner).for("update");
+    const mailbox = asMailbox(accountRow);
+    if (!isConnectedMailbox(mailbox)) throw new MailError(404, "Mailbox not found.");
+
+    const queued = await tx.select({ id: categorizationItem.payloadId }).from(categorizationItem)
+      .where(eq(categorizationItem.mailboxId, id));
+    if (mailbox.separateGrant) {
+      await tx.delete(account).where(owner);
+    } else {
+      // Legacy mail grants share the OAuth identity Mailbit uses for sign-in.
+      await tx.update(account).set({
+        mailboxEmail: null, scope: null, accessToken: null, refreshToken: null,
+        accessTokenExpiresAt: null, refreshTokenExpiresAt: null,
+      }).where(owner);
+      await tx.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, id));
+      await tx.delete(mailEmbeddingJob).where(eq(mailEmbeddingJob.mailboxId, id));
+      await tx.delete(mailRule).where(eq(mailRule.mailboxId, id));
+    }
+    return queued;
+  });
+  await removePayloads(payloads.map(({ id }) => id));
+  return c.json({ removed: true });
 });
 mailboxes.get("/:mailboxId/rules", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));

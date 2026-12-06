@@ -24,6 +24,18 @@ const emailDetails = emailSnapshot.extend({
   isArchived: z.boolean(),
 });
 
+const emailSearchResult = emailSnapshot.extend({
+  from: emailSnapshot.shape.from.extend({ name: z.string() }),
+  receivedAt: timestamp.nullable(),
+  isRead: z.boolean(),
+  isStarred: z.boolean(),
+  hasAttachments: z.boolean(),
+});
+const emailContent = emailSearchResult.extend({
+  to: z.array(z.string()),
+  body: z.string(),
+});
+
 export const emailEventPayload = z.strictObject({ email: emailSnapshot });
 export const commandPayload = z.strictObject({
   selection: z.strictObject({ emails: z.array(emailSnapshot) }),
@@ -48,6 +60,8 @@ function operation<A extends z.ZodType, R extends z.ZodType>(
 }
 
 export const operations = {
+  "email.search": operation(z.tuple([z.string().trim().min(2).max(250).regex(/^[^\x00-\x1f\x7f]+$/)]), z.array(emailSearchResult).max(20), [metadataGrant]),
+  "email.read": operation(z.tuple([id]), emailContent, [metadataGrant, contentGrant]),
   "email.get": operation(z.tuple([id]), emailDetails, [metadataGrant]),
   "email.categorize": operation(z.tuple([id, z.string()]), nothing),
   "email.setPriority": operation(z.tuple([id, z.enum(["normal", "high"])]), nothing),

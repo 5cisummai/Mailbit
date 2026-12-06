@@ -2,7 +2,7 @@ import { eq, inArray, and, gt } from "drizzle-orm";
 import { Hono } from "hono";
 import Stripe from "stripe";
 import { account, session, user } from "../../db/auth-schema";
-import { billingAccount, aiBudget, categorizationItem, categorizationOverride, categorizationView, userSettings } from "../../db/app-schema";
+import { agentConversation, agentTurn, billingAccount, aiBudget, categorizationItem, categorizationOverride, categorizationView, userSettings } from "../../db/app-schema";
 import { db } from "../../db/client";
 import { auth } from "../../lib/auth";
 import { removePayloads } from "../../services/categorization-payloads";
@@ -48,7 +48,13 @@ routes.get("/export", async (c) => {
       .from(billingAccount).where(eq(billingAccount.userId, id));
     const aiUsage = await tx.select({ month: aiBudget.month, usedMicros: aiBudget.usedMicros })
       .from(aiBudget).where(eq(aiBudget.userId, id));
+    const conversations = await tx.select().from(agentConversation).where(eq(agentConversation.userId, id));
+    const turns = await tx.select().from(agentTurn).where(inArray(agentTurn.conversationId, conversations.map(({ id }) => id)))
+      .orderBy(agentTurn.createdAt, agentTurn.id);
     return {
+      agentConversations: conversations.map((conversation) => ({
+        ...conversation, turns: turns.filter(({ conversationId }) => conversationId === conversation.id),
+      })),
       settings: { ...publicSettings(settings), cloudAnalytics: settings?.cloudAnalytics ?? null },
       signInMethods: connections.filter(({ providerId }) => !providerId.startsWith("mailbox-")).map(({ providerId }) => providerId),
       mailboxes, categorization: { views, overrides, classifications }, billing: billing ?? null, aiUsage,

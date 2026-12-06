@@ -27,6 +27,7 @@
   import { categoryDefinitions, type Taxonomy } from "$lib/settings/categorization";
   import MailList from "./MailList.svelte";
   import MailEmptyState from "./MailEmptyState.svelte";
+  import AgentChat from "$lib/components/agent/AgentChat.svelte";
   import MailViewer from "./MailViewer.svelte";
   import { openReaderWindow } from "./reader-window";
   import { CloudDownload, ExternalLink } from "@lucide/svelte";
@@ -2485,11 +2486,15 @@
           />
         {/key}
       </div>
+    {:else if selectedItem === "Agent"}
+      {#key JSON.stringify([user?.id, selectedMailbox])}
+        <AgentChat mailboxId={selectedMailbox || undefined} />
+      {/key}
     {:else}
       <MailEmptyState
         icon={actions.find((action) => action.label === selectedItem)?.icon ?? Mail}
         title={selectedItem}
-        description={selectedItem === "Agent" ? "Agent is not available yet. We’ll let you know when you can use it." : "This view isn’t available yet."}
+        description="This view isn’t available yet."
         class="min-h-0 flex-1"
         announce
       />

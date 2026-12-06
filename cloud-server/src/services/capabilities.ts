@@ -3,8 +3,8 @@ import {
 } from "@mailbit/capabilities";
 import { categorizeMessageByName, categorySnapshot } from "./categorization-jobs";
 import {
-  createDraft, MailError, mutateMessage, ownedMailbox, parseDraftContent,
-  readMessageSnapshot, type Mailbox,
+  createDraft, mailActionToken, MailError, mutateMessage, ownedMailbox, parseDraftContent,
+  messageSearchResult, readMessageContent, readMessageSnapshot, searchMessages, type Mailbox,
 } from "./mail";
 
 type Context = {
@@ -26,6 +26,11 @@ async function unavailable(): Promise<never> {
 }
 
 const handlers: { [N in OperationName]: Handler<N> } = {
+  "email.search": async (mailbox, headers, query) => {
+    const token = await mailActionToken(mailbox, headers, "read");
+    return (await searchMessages(mailbox, token, query)).map(messageSearchResult);
+  },
+  "email.read": readMessageContent,
   "email.get": readMessageSnapshot,
   "email.categorize": (mailbox, _headers, id, name) => categorizeMessageByName(mailbox.id, id, name),
   "email.markRead": async (mailbox, headers, id) => {

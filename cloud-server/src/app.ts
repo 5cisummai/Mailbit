@@ -4,6 +4,7 @@ import { cors } from "hono/cors";
 import { desktopAuth, handleAuth } from "./routes/desktop-auth";
 import { sessionMiddleware } from "./middleware/session";
 import mailboxes from "./routes/v1/mailboxes";
+import { agentChatRoutes } from "./routes/v1/agent";
 import remoteImages from "./routes/v1/remote-images";
 import settings from "./routes/v1/settings";
 import account from "./routes/v1/account";
@@ -44,6 +45,7 @@ app.route("/api/auth/desktop", desktopAuth);
 app.all("/api/auth/*", (c) => handleAuth(c.req.raw));
 
 app.route("/v1/mailboxes", mailboxes);
+app.route("/v1/agent", agentChatRoutes());
 app.route("/v1/remote-images", remoteImages);
 app.route("/v1/settings", settings);
 app.route("/v1/account", account);
