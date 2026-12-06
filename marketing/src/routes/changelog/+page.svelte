@@ -11,14 +11,15 @@
 	const entries: ChangelogEntry[] = [
 		{
 			version: '0.1.3',
-			label: 'macOS test build',
+			label: 'Desktop test build',
 			date: 'December 5, 2026',
 			dateTime: '2026-12-05',
-			summary: 'Unsigned macOS test build with updates to search, message links, and Settings.',
+			summary: 'Unsigned test build for macOS and Windows x64 with updates to search, message links, and Settings.',
 			changes: [
 				'Search results use the standard mailbox list and show a result count.',
 				'Fixed opening links from HTML emails on macOS.',
-				'Privacy Policy and Terms of Service in Settings open in your browser.'
+				'Privacy Policy and Terms of Service in Settings open in your browser.',
+				'Added a Windows x64 installer for testing.'
 			]
 		},
 		{
