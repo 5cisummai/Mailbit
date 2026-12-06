@@ -2,7 +2,7 @@
 	<div class="mx-auto max-w-[88rem] border-x border-foreground/5">
 		<div class="grid gap-10 px-6 py-14 sm:grid-cols-[1fr_auto] sm:px-8 sm:py-16">
 			<a href="/" class="inline-flex w-fit items-center gap-2 self-start font-serif text-2xl leading-none tracking-tight text-foreground">
-				<img src="/mailbit-mark.svg" alt="" class="size-8" />Mailbit
+				<img src="/mailbit-mark.svg" alt="" class="size-8 dark:invert" />Mailbit
 			</a>
 			<nav aria-label="Footer navigation" class="grid grid-cols-2 gap-x-16 gap-y-8 sm:gap-x-24">
 				<div>
