@@ -1,12 +1,13 @@
+import { createRule, disableRule, runRuleJobOnce } from "../src/services/rule-jobs";
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import app from "../src/app";
 import { account, user } from "../src/db/auth-schema";
-import { categorizationItem, categorizationSync } from "../src/db/app-schema";
+import { categorizationItem, categorizationSync, mailRuleRun } from "../src/db/app-schema";
 import { db } from "../src/db/client";
-import { beginCategorization, runCategorizationOnce } from "../src/services/categorization-jobs";
+import { beginCategorization, runCategorizationOnce, stopCategorization } from "../src/services/categorization-jobs";
 import { runIncomingSyncOnce } from "../src/services/categorization-sync";
 import { MailError, offlineProviderToken } from "../src/services/mail";
 
@@ -36,6 +37,7 @@ for (const provider of ["google", "microsoft"] as const) {
     let changes: "none" | "arrived" | "missed" | "expired" | "throttled" = "none";
     let providerWrites = 0;
     let tokenRefreshes = 0;
+    const ruleWrites: unknown[] = [];
     const delta = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta";
     globalThis.fetch = (async (input, init) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -56,19 +58,24 @@ for (const provider of ["google", "microsoft"] as const) {
         providerWrites++;
         return Response.json({ id, expirationDateTime: new Date(Date.now() + 3 * 86_400_000).toISOString() });
       }
+      if (init?.method !== "GET" && url.pathname.includes("/messages/")) {
+        ruleWrites.push(JSON.parse(String(init?.body)));
+        return Response.json({});
+      }
       expect(init?.method).toBe("GET");
       const arrivingId = changes === "missed" ? "missed" : "new";
       if (url.pathname.endsWith("/history")) {
         if (changes === "expired") return new Response(null, { status: 404 });
         if (changes === "throttled") return new Response(null, { status: 429, headers: { "retry-after": "1800" } });
+        if (changes === "none") return Response.json({ historyId: "2", history: [] });
         return Response.json({ historyId: "2", history: [{ messagesAdded: [{ message: { id: arrivingId } }] }] });
       }
-      if (/\/messages\/(new|missed)$/.test(url.pathname)) return Response.json({ id: arrivingId, snippet: "A new message" });
+      if (/\/messages\/(new|missed)$/.test(url.pathname)) return Response.json({ id: arrivingId, snippet: "A new message", payload: { headers: [{ name: "Subject", value: "A new message" }] } });
       if (url.pathname.endsWith("/delta")) {
         if (changes === "expired" && url.searchParams.has("$deltatoken")) return new Response(null, { status: 410 });
         if (changes === "throttled") return new Response(null, { status: 429, headers: { "retry-after": "1800" } });
         return Response.json({
-          value: changes === "arrived" || changes === "missed" ? [{ id: arrivingId, subject: "A new message" }] : [{ id: "old" }],
+          value: changes === "arrived" || changes === "missed" ? [{ id: arrivingId, subject: "A new message" }] : url.searchParams.has("$deltatoken") ? [] : [{ id: "old" }],
           "@odata.deltaLink": delta + "?$deltatoken=" + (changes === "arrived" || changes === "missed" ? "2" : "1"),
         });
       }
@@ -79,10 +86,15 @@ for (const provider of ["google", "microsoft"] as const) {
       await db.insert(account).values({
         id, userId: id, accountId: id, providerId: provider, accessToken: "expired",
         refreshToken: "offline", accessTokenExpiresAt: new Date(0),
-        scope: provider === "google" ? "https://www.googleapis.com/auth/gmail.readonly" : "Mail.Read",
+        scope: provider === "google" ? "https://www.googleapis.com/auth/gmail.modify" : "Mail.ReadWrite",
       });
       const [row] = await db.select().from(account).where(eq(account.id, id));
       await expect(offlineProviderToken({ ...row!, providerId: provider })).resolves.toBe("background");
+      const rule = await createRule(id, {
+        version: 1, trigger: "email.received",
+        conditions: [{ kind: "subjectContains", value: "new message" }],
+        actions: [{ kind: "email.categorize", category: "Primary" }, { kind: "email.markRead" }, { kind: "email.archive" }],
+      });
       await beginCategorization(id);
       const run = () => runIncomingSyncOnce();
       const state = async () => (await db.select().from(categorizationSync).where(eq(categorizationSync.mailboxId, id)))[0]!;
@@ -115,13 +127,23 @@ for (const provider of ["google", "microsoft"] as const) {
       expect(await items()).toMatchObject([{ messageId: "new", incoming: true, category: null }]);
       expect(await runCategorizationOnce("test", async () => "primary")).toBe(true);
       expect(await items()).toMatchObject([{ messageId: "new", payloadId: null, category: "primary" }]);
+      const ruleRuns = () => db.select().from(mailRuleRun).where(eq(mailRuleRun.ruleId, rule.id));
+      expect(await ruleRuns()).toMatchObject([{ messageId: "new", status: "pending" }]);
+      const claimed = await Promise.all([runRuleJobOnce(), runRuleJobOnce()]);
+      expect(claimed.sort()).toEqual([false, true]);
+      expect(await ruleRuns()).toMatchObject([{ status: "completed", result: {
+        completed: ["email.categorize", "email.markRead", "email.archive"],
+      } }]);
+      expect(ruleWrites).toEqual(provider === "google"
+        ? [{ removeLabelIds: ["UNREAD"] }, { removeLabelIds: ["INBOX"] }]
+        : [{ isRead: true }, { destinationId: "archive" }]);
       expect(providerWrites).toBe(1);
       expect(tokenRefreshes).toBe(1);
       // Force a scheduled reconciliation without delivering a notification.
       changes = "missed";
       await db.update(categorizationSync).set({ availableAt: new Date(0) }).where(eq(categorizationSync.mailboxId, id));
       expect(await run()).toBe(true);
-      expect((await items()).map(({ messageId }) => messageId).sort()).toEqual(["missed", "new"]);
+      expect((await items()).map(({ messageId }) => messageId).sort()).toEqual(["missed"]);
       changes = "throttled";
       await push(true);
       await run();
@@ -133,10 +155,27 @@ for (const provider of ["google", "microsoft"] as const) {
       expect((await state()).checkpoint).toBeNull();
       await run();
       expect((await state()).checkpoint).not.toBeNull();
-      expect((await items()).map(({ messageId }) => messageId).sort()).toEqual(["missed", "new"]);
+      expect((await items()).map(({ messageId }) => messageId).sort()).toEqual(["missed"]);
       await push(true);
       await runIncomingSyncOnce(async () => { throw new MailError(401, "Reconnect"); });
       expect((await state()).error).toBe("reconnect");
+      await stopCategorization(id);
+      const secondRule = await createRule(id, rule.config);
+      const secondRuns = () => db.select().from(mailRuleRun).where(eq(mailRuleRun.ruleId, secondRule.id));
+      changes = "none";
+      await db.update(categorizationSync).set({ availableAt: new Date(0) }).where(eq(categorizationSync.mailboxId, id));
+      expect(await run()).toBe(true);
+      changes = "missed";
+      await push(true);
+      expect(await run()).toBe(true);
+      expect(await secondRuns()).toMatchObject([{ messageId: "missed", status: "pending" }]);
+      await disableRule(id, rule.id);
+      await disableRule(id, secondRule.id);
+      while (await runRuleJobOnce()) {
+        // Drain claims to confirm disabling prevents pending effects.
+      }
+      expect(await secondRuns()).toMatchObject([{ status: "stopped" }]);
+      expect(ruleWrites).toHaveLength(2);
     } finally {
       globalThis.fetch = realFetch;
       for (const [name, value] of Object.entries(oldEnvironment)) {

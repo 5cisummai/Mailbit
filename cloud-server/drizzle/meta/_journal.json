@@ -15,6 +15,13 @@
       "when": 1796512289522,
       "tag": "0001_spicy_mojo",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796542308237,
+      "tag": "0002_ancient_owl",
+      "breakpoints": true
     }
   ]
 }

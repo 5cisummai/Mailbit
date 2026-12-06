@@ -6,7 +6,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { account } from "../db/auth-schema";
 import { listMessages, MailError, offlineProviderToken, validId } from "./mail";
 import { db } from "../db/client";
-import { categorizationBackfill as backfill, categorizationSync as sync, categorizationItem as item, categorizationMailbox as mailbox, categorizationOverride as override, categorizationView as view } from "../db/app-schema";
+import { mailRule, categorizationBackfill as backfill, categorizationSync as sync, categorizationItem as item, categorizationMailbox as mailbox, categorizationOverride as override, categorizationView as view } from "../db/app-schema";
 import { actionCategories, boundedSummary, classify, defaultCategories, fallbackCategory, titleCaseCategory, type Category, type CategoryDefinition, type Summary } from "./categorization";
 import { BillingError } from "./billing";
 import { asMailbox } from "./mailbox-oauth";
@@ -43,7 +43,7 @@ export async function stopCategorization(mailboxId: string, { clearResults = fal
     await tx.update(sync).set({
       checkpoint: null, pageCursor: null, initializing: true, requested: true,
       availableAt: sql`now()`, lease: null, error: null,
-    }).where(eq(sync.mailboxId, mailboxId));
+    }).where(and(eq(sync.mailboxId, mailboxId), sql`not exists (select 1 from ${mailRule} where ${mailRule.mailboxId} = ${mailboxId} and ${mailRule.enabled})`));
     const removed = await tx.delete(item).where(and(
       eq(item.mailboxId, mailboxId), clearResults ? undefined : sql`${item.category} is null`,
     )).returning({ id: item.payloadId });

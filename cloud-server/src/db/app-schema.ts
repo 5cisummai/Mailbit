@@ -141,3 +141,24 @@ export const mailEmbeddingChunk = pgTable("mail_embedding_chunk", {
     foreignColumns: [mailEmbeddingJob.mailboxId, mailEmbeddingJob.messageId],
   }).onDelete("cascade"),
 ]);
+
+export const mailRule = pgTable("mail_rule", {
+  id: text().primaryKey(),
+  mailboxId: text("mailbox_id").notNull().references(() => account.id, { onDelete: "cascade" }),
+  config: jsonb().notNull(),
+  enabled: boolean().notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index("mail_rule_mailbox_idx").on(table.mailboxId)]);
+
+export const mailRuleRun = pgTable("mail_rule_run", {
+  ruleId: text("rule_id").notNull().references(() => mailRule.id, { onDelete: "cascade" }),
+  messageId: text("message_id").notNull(),
+  email: jsonb().notNull(),
+  status: text().notNull().default("pending"),
+  result: jsonb(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+}, (table) => [
+  primaryKey({ columns: [table.ruleId, table.messageId] }),
+  index("mail_rule_run_queue_idx").on(table.status, table.createdAt),
+]);

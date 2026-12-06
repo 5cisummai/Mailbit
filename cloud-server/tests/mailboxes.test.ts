@@ -1,3 +1,4 @@
+import { ruleConfig, runIncomingEmailRule } from "../src/services/rule-runner";
 import { invokeCapability } from "../src/services/capabilities";
 import { embeddingInputs, enqueueMailEmbeddings } from "../src/services/semantic-mail";
 import { readPayload, removePayloads, savePayload } from "../src/services/categorization-payloads";
@@ -17,6 +18,7 @@ let sessionToken = "";
 const googleId = crypto.randomUUID();
 const microsoftId = crypto.randomUUID();
 const originalFetch = globalThis.fetch;
+const ruleProviderWrites: unknown[] = [];
 
 beforeAll(async () => {
   const result = await createTestSession({ name: "Mailbox Test" });
@@ -43,6 +45,10 @@ beforeAll(async () => {
         if (query === "old invoice") return Response.json({ messages: [{ id: "older-invoice" }] });
         const id = query === "in:archive" ? "a1" : label === "SENT" ? "s1" : label === "STARRED" ? "star1" : !label && !query ? "all1" : "m1";
         return Response.json({ messages: [{ id }], nextPageToken: label === "INBOX" ? "next" : null });
+      }
+      if (url.pathname.endsWith("/messages/rule-message/modify")) {
+        ruleProviderWrites.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
       }
       if (url.pathname.endsWith("/modify") || url.pathname.endsWith("/trash")) return new Response(null, { status: 204 });
       const id = url.pathname.split("/").pop()!;
@@ -117,6 +123,79 @@ test("capability dispatch fails closed for invalid input, grants, ownership and 
     .rejects.toMatchObject({ code: "CAPABILITY_UNAVAILABLE" });
   await expect(invokeCapability(context, "email.createDraft", [{ to: [], subject: "", body: "", replyTo: "m1" }]))
     .rejects.toMatchObject({ code: "CAPABILITY_UNAVAILABLE" });
+});
+
+test("rules reject executable fields, unsupported actions and caller-controlled targets", () => {
+  const config = {
+    version: 1, trigger: "email.received",
+    conditions: [{ kind: "subjectContains", value: "invoice" }],
+    actions: [{ kind: "email.archive" }],
+  };
+  expect(ruleConfig.safeParse(config).success).toBe(true);
+  expect(ruleConfig.safeParse({ ...config, script: "fetch('https://example.com')" }).success).toBe(false);
+  expect(ruleConfig.safeParse({ ...config, actions: [{ kind: "email.archive", emailId: "other" }] }).success).toBe(false);
+  expect(ruleConfig.safeParse({ ...config, actions: [{ kind: "notify.send" }] }).success).toBe(false);
+  expect(ruleConfig.safeParse({ ...config, conditions: [] }).success).toBe(false);
+});
+
+test("rules use the event mailbox, match exact domains, and execute real actions in order", async () => {
+  const readOnly = "https://www.googleapis.com/auth/gmail.readonly";
+  await db.update(account).set({ scope: "https://www.googleapis.com/auth/gmail.modify" }).where(eq(account.id, googleId));
+  try {
+    const event = {
+      type: "email.received" as const, userId, mailboxId: googleId,
+      email: { id: "rule-message", threadId: "rule-thread", from: { address: "sender@EXAMPLE.com" }, subject: "New Invoice" },
+    };
+    const rule = {
+      userId, mailboxId: googleId, hasGrant: () => true, isActive: async () => true,
+      config: {
+        version: 1, trigger: "email.received",
+        conditions: [{ kind: "senderDomainIs", value: "example.com" }, { kind: "subjectContains", value: "invoice" }],
+        actions: [{ kind: "email.markRead" }, { kind: "email.archive" }],
+      },
+    };
+    expect(await runIncomingEmailRule(rule, { ...event, mailboxId: microsoftId })).toMatchObject({ status: "skipped", reason: "scope" });
+    const otherSender = { ...event.email, from: { address: "sender@example.com.other.test" } };
+    expect(await runIncomingEmailRule(rule, { ...event, email: otherSender })).toMatchObject({ status: "skipped", reason: "conditions" });
+    expect(await runIncomingEmailRule({ ...rule, isActive: async () => false }, event)).toMatchObject({ status: "stopped", reason: "inactive" });
+    expect(ruleProviderWrites).toEqual([]);
+
+    expect(await runIncomingEmailRule({ ...rule, hasGrant: (grant) => grant !== "email.archive" }, event))
+      .toEqual({ status: "failed", action: "email.archive", completed: ["email.markRead"] });
+    expect(await runIncomingEmailRule(rule, event))
+      .toEqual({ status: "completed", completed: ["email.markRead", "email.archive"] });
+    expect(ruleProviderWrites).toEqual([
+      { removeLabelIds: ["UNREAD"] }, { removeLabelIds: ["UNREAD"] }, { removeLabelIds: ["INBOX"] },
+    ]);
+  } finally {
+    await db.update(account).set({ scope: readOnly }).where(eq(account.id, googleId));
+  }
+});
+
+test("authenticated mailbox rule API creates, lists and disables owned rules", async () => {
+  const previous = process.env.CATEGORIZATION_INCOMING_SYNC;
+  process.env.CATEGORIZATION_INCOMING_SYNC = "true";
+  try {
+    const url = `/v1/mailboxes/${googleId}/rules`;
+    const config = {
+      version: 1, trigger: "email.received",
+      conditions: [{ kind: "subjectContains", value: "invoice" }],
+      actions: [{ kind: "email.categorize", category: "Primary" }],
+    };
+    const request = { method: "POST", body: JSON.stringify(config) };
+    expect((await app.request(url, request)).status).toBe(401);
+    const res = await app.request(url, { ...request, headers: headers() });
+    expect(res.status).toBe(201);
+    const { id } = await res.json();
+    expect(await (await app.request(url, { headers: headers() })).json()).toMatchObject([{ id, enabled: true }]);
+    expect(await (await app.request(`${url}/${id}/runs`, { headers: headers() })).json()).toEqual([]);
+    expect((await app.request(`/v1/mailboxes/${microsoftId}/rules/${id}`, { method: "DELETE", headers: headers() })).status).toBe(404);
+    expect((await app.request(`${url}/${id}`, { method: "DELETE", headers: headers() })).status).toBe(204);
+    expect(await (await app.request(url, { headers: headers() })).json()).toMatchObject([{ id, enabled: false }]);
+  } finally {
+    if (previous === undefined) delete process.env.CATEGORIZATION_INCOMING_SYNC;
+    else process.env.CATEGORIZATION_INCOMING_SYNC = previous;
+  }
 });
 
 test("compose capabilities are served before the mailbox ID route", async () => {

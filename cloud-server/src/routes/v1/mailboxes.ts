@@ -1,3 +1,6 @@
+import { createRule, disableRule, listRuleRuns, listRules } from "../../services/rule-jobs";
+import { ruleConfig } from "../../services/rule-runner";
+import { incomingSyncEnabled } from "../../services/categorization-sync";
 import { enqueueMailEmbeddings, semanticMailMatches } from "../../services/semantic-mail";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -55,6 +58,31 @@ mailboxes.get("/compose-capabilities", (c) => c.json({ richText: true, ccBcc: tr
 mailboxes.get("/:mailboxId", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   return c.json({ mailbox: await mailboxDetails(row, c.req.raw.headers) });
+});
+mailboxes.get("/:mailboxId/rules", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  return c.json(await listRules(row.id));
+});
+mailboxes.post("/:mailboxId/rules", bodyLimit({ maxSize: 8192 }), async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  if (!incomingSyncEnabled() || !hasCapability(row, "read")) {
+    throw new MailError(403, "Enable incoming mail sync and grant mailbox access before adding rules.");
+  }
+  const config = ruleConfig.safeParse(await c.req.json().catch(() => null));
+  if (!config.success) return c.json({ message: "Invalid rule configuration." }, 400);
+  if (config.data.actions.some(({ kind }) => kind !== "email.categorize") && !hasCapability(row, "modify")) {
+    throw new MailError(403, "Reconnect this account to grant mailbox modification access.");
+  }
+  return c.json(await createRule(row.id, config.data), 201);
+});
+mailboxes.get("/:mailboxId/rules/:ruleId/runs", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  return c.json(await listRuleRuns(row.id, c.req.param("ruleId")));
+});
+mailboxes.delete("/:mailboxId/rules/:ruleId", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  await disableRule(row.id, c.req.param("ruleId"));
+  return c.body(null, 204);
 });
 mailboxes.get("/:mailboxId/categorization", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
