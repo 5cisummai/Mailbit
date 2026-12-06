@@ -1084,6 +1084,12 @@
 
   let searchOpen = $state(false);
   let mailboxSearchResults = $state.raw<ApiMessage[]>([]);
+  const searchEntries: MessageEntry[] = $derived(mailboxSearchResults.map((message, index) => ({
+    message: { ...message, receivedAt: new Date(message.receivedAt) },
+    index,
+  })));
+  const listEntries = $derived(searchingMail ? searchEntries : visibleEntries);
+  const searchGroup = "mailbox-search-results";
   let mailboxSearchPending = $state(false);
   let mailboxSearchError = $state("");
 
@@ -1159,7 +1165,7 @@
   let photoRetry = $state(0);
   let senderPhotoMailbox = $state("");
   const photoKey = (message: Message) => senderPhotoKeys(mailboxOf(message), message.id, message.senderEmail).key;
-  const senderPhotos = $derived(Object.fromEntries(visibleEntries.map(({ message }) =>
+  const senderPhotos = $derived(Object.fromEntries(listEntries.map(({ message }) =>
     [message.id, photoEntries[photoKey(message)]?.photo ?? null])));
   function supportsSenderPhoto(message: Message) {
     const provider = mailboxDetails(message)?.provider;
@@ -1192,7 +1198,7 @@
     if (!scope || uiSettings.mailListAvatars === "never") return;
     const now = Math.max(photoRetry, Date.now());
 
-    const messagesById = new Map(visibleEntries.map(({ message }) => [message.id, message]));
+    const messagesById = new Map(listEntries.map(({ message }) => [message.id, message]));
     const readerMessage = activeMessage;
     const controller = new AbortController();
     let active = true;
@@ -2097,31 +2103,13 @@
 {/snippet}
 
 {#snippet mailList()}
-  {#if searchingMail}
-    <section aria-label="Mailbox search results" class="min-h-0 min-w-0 flex-1 overflow-y-auto px-3">
-      {#if searchStatus}
-        <p role="status" class="py-6 text-center text-sm text-muted-foreground">{searchStatus}</p>
-      {:else}
-        <ul class="py-1">
-          {#each mailboxSearchResults as message (message.id)}
-            <li>
-              <button type="button" class="flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm hover:bg-muted/70 focus-visible:outline-2"
-                onclick={() => openSearchResult(message)}>
-                {@render searchResult(message)}
-              </button>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </section>
-  {:else}
   <MailList
     mailboxId={selectedMailbox}
-    {visibleEntries}
-    {navigationEntries}
-    {groupKey}
-    {visibleGroups}
-    {showCategorySubgroups}
+    visibleEntries={listEntries}
+    navigationEntries={searchingMail ? (isMailGroupOpen(searchGroup) ? searchEntries : []) : navigationEntries}
+    groupKey={searchingMail ? () => searchGroup : groupKey}
+    visibleGroups={searchingMail ? [{ name: "Results", entries: searchEntries }] : visibleGroups}
+    showCategorySubgroups={!searchingMail && showCategorySubgroups}
     {categoryGroups}
     categories={activeCategories}
     isGroupOpen={isMailGroupOpen}
@@ -2129,13 +2117,14 @@
     {visibleFields}
     focusedMessageId={focusedMessage}
     {senderPhotos}
+    selectable={!searchingMail}
     isChecked={(id) => checkedMessages.has(id)}
-    emptyStatus={mailboxStatus}
-    {mailboxState}
-    emptyFolder={currentFolder}
-    listLabel={currentFolder.listLabel}
-    {hasFilters}
-    {nextCursor}
+    emptyStatus={searchingMail ? searchStatus : mailboxStatus}
+    mailboxState={searchingMail ? (mailboxSearchPending ? "loading" : "ready") : mailboxState}
+    emptyFolder={searchingMail ? mailFolders.all : currentFolder}
+    listLabel={searchingMail ? "Mailbox search results" : currentFolder.listLabel}
+    hasFilters={!searchingMail && hasFilters}
+    nextCursor={searchingMail ? null : nextCursor}
     {paginationError}
     sparsePagination={queryLabels.length > 0 || Boolean(nativeShortcut)}
     {loadingMore}
@@ -2143,13 +2132,12 @@
     onclearfilters={clearFilters}
     onretry={() => { if (selectedMailbox) void loadMessages(); else window.location.reload(); }}
     onloadmore={() => { if (nextCursor) void loadMessages(nextCursor); }}
-    openOnNavigate={splitView}
-    onselect={(index) => revealMessage(index, { keepListFocus: splitView })}
+    openOnNavigate={!searchingMail && splitView}
+    onselect={(index) => searchingMail ? openSearchResult(mailboxSearchResults[index]) : revealMessage(index, { keepListFocus: splitView })}
     oncheckedchange={setChecked}
     ongroupcheckedchange={setGroupChecked}
-    rowMenu={messageActions}
+    rowMenu={searchingMail ? undefined : messageActions}
   />
-  {/if}
 {/snippet}
 
 {#snippet mailViewer()}

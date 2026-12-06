@@ -43,6 +43,7 @@
     visibleFields,
     focusedMessageId = null,
     senderPhotos = {},
+    selectable = true,
     isChecked,
     emptyStatus,
     mailboxState,
@@ -76,6 +77,7 @@
     visibleFields: string[];
     focusedMessageId?: string | null;
     senderPhotos?: Record<string, string | null>;
+    selectable?: boolean;
     isChecked: (id: string) => boolean;
     emptyStatus: string;
     mailboxId?: string;
@@ -174,16 +176,19 @@
 {#snippet groupHeader(group: MessageGroup, nested = false)}
   {@const checkedCount = group.entries.filter(({ message }) => isChecked(message.id)).length}
   <div class={["relative flex items-center rounded-md", !nested && "bg-muted"]}>
-    <Checkbox
-      class={["absolute z-10", nested ? "left-2" : "left-3"]}
-      aria-label={`Select all loaded messages in ${group.name}`}
-      checked={checkedCount === group.entries.length}
-      indeterminate={checkedCount > 0 && checkedCount < group.entries.length}
-      onCheckedChange={(checked) => ongroupcheckedchange(group.entries.map(({ message }) => message.id), checked)}
-    />
+    {#if selectable}
+      <Checkbox
+        class={["absolute z-10", nested ? "left-2" : "left-3"]}
+        aria-label={`Select all loaded messages in ${group.name}`}
+        checked={checkedCount === group.entries.length}
+        indeterminate={checkedCount > 0 && checkedCount < group.entries.length}
+        onCheckedChange={(checked) => ongroupcheckedchange(group.entries.map(({ message }) => message.id), checked)}
+      />
+    {/if}
     <Collapsible.Trigger class={[
       "group flex w-full min-w-0 items-center rounded-md text-left text-sm font-medium focus-visible:outline-2",
       nested ? "h-7 gap-1.5 pr-2 pl-9 hover:bg-muted/70" : "h-9 gap-2 pr-3 pl-10",
+      !selectable && "pl-3",
     ]}>
       <ChevronRight size={nested ? 12 : 14} class="shrink-0 text-muted-foreground group-data-[state=open]:rotate-90" aria-hidden="true" />
       <span class="truncate">{group.name}</span>
@@ -284,35 +289,37 @@
           uiSettings.mailListDensity === "compact" ? "min-h-8" :
             comfortable ? (expandedAttachments ? "min-h-[84px]" : "min-h-14") :
             expandedAttachments ? "min-h-20" : "min-h-10",
-          { "bg-muted": isChecked(message.id) || focusedMessageId === message.id },
+          { "bg-muted": (selectable && isChecked(message.id)) || focusedMessageId === message.id },
         ]}>
-        <span class={["relative size-4 shrink-0 pointer-fine:opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-checked:opacity-100", comfortable ? "mt-2.5" : expandedAttachments && "mt-0.5"]}>
-          <input
-            type="checkbox"
-            tabindex={tabIndex}
-            class="peer block size-4 appearance-none rounded-[4px] border border-input checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-ring/50 dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
-            aria-label={`Select ${message.subject}`}
-            checked={isChecked(message.id)}
-            onfocus={() => { lastFocusedId = message.id; }}
-            onpointerdown={(event) => {
-              shiftSelectPending = event.shiftKey;
-            }}
-            onchange={(event) => {
-              const extend = shiftSelectPending;
-              shiftSelectPending = false;
-              oncheckedchange(message.id, event.currentTarget.checked, extend);
-            }}
-            onkeydown={(event) => {
-              if (event.shiftKey && event.key === " ") {
-                event.preventDefault();
-                if (!event.repeat) oncheckedchange(message.id, !isChecked(message.id), true);
-              } else {
-                rowKeydown(event, message.id);
-              }
-            }}
-          />
-          <CheckIcon aria-hidden="true" class="pointer-events-none absolute inset-px hidden size-3.5 text-primary-foreground peer-checked:block forced-colors:peer-checked:hidden" />
-        </span>
+        {#if selectable}
+          <span class={["relative size-4 shrink-0 pointer-fine:opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-checked:opacity-100", comfortable ? "mt-2.5" : expandedAttachments && "mt-0.5"]}>
+            <input
+              type="checkbox"
+              tabindex={tabIndex}
+              class="peer block size-4 appearance-none rounded-[4px] border border-input checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-ring/50 dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
+              aria-label={`Select ${message.subject}`}
+              checked={isChecked(message.id)}
+              onfocus={() => { lastFocusedId = message.id; }}
+              onpointerdown={(event) => {
+                shiftSelectPending = event.shiftKey;
+              }}
+              onchange={(event) => {
+                const extend = shiftSelectPending;
+                shiftSelectPending = false;
+                oncheckedchange(message.id, event.currentTarget.checked, extend);
+              }}
+              onkeydown={(event) => {
+                if (event.shiftKey && event.key === " ") {
+                  event.preventDefault();
+                  if (!event.repeat) oncheckedchange(message.id, !isChecked(message.id), true);
+                } else {
+                  rowKeydown(event, message.id);
+                }
+              }}
+            />
+            <CheckIcon aria-hidden="true" class="pointer-events-none absolute inset-px hidden size-3.5 text-primary-foreground peer-checked:block forced-colors:peer-checked:hidden" />
+          </span>
+        {/if}
         {#if comfortable}
           <button id={`open-message-${index}`} type="button" data-message-row tabindex={tabIndex} onfocus={() => { lastFocusedId = message.id; }} aria-current={focusedMessageId === message.id ? "true" : undefined} aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 items-start gap-3 rounded text-left focus-visible:outline-2" onkeydown={(event) => rowKeydown(event, message.id)} onclick={(event) => openRow(event, index)}>
             <span class={["mt-3 size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
