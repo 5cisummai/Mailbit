@@ -7,8 +7,7 @@ Bun + Hono + PostgreSQL + Drizzle Kit + Better Auth server.
 1. Install dependencies:
 
    ```bash
-   bun add hono better-auth drizzle-orm postgres
-   bun add --dev @types/bun drizzle-kit typescript
+   bun install --frozen-lockfile
    ```
 
 2. Configure the environment:
@@ -36,6 +35,11 @@ To run only the server after the database is already ready:
    ```bash
    bun run dev
    ```
+
+The cloud server consumes the internal `packages/capabilities` package through a
+relative file dependency. Railway builds need the repository root as their build
+context, with install, start, and pre-deploy commands run from `cloud-server`. See
+`cloud-server/railway.toml` for the migration command.
 
 For production, use:
 

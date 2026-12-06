@@ -1,3 +1,4 @@
+import { invokeCapability } from "../src/services/capabilities";
 import { embeddingInputs, enqueueMailEmbeddings } from "../src/services/semantic-mail";
 import { readPayload, removePayloads, savePayload } from "../src/services/categorization-payloads";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -62,6 +63,7 @@ beforeAll(async () => {
       if (url.pathname === "/v1.0/me/messages/g1/attachments/inline-file") {
         return Response.json({ "@odata.type": "#microsoft.graph.fileAttachment", contentId: "<logo@example.test>" });
       }
+      if (url.pathname === "/v1.0/me/mailFolders/archive") return Response.json({ id: "graph-archive" });
       if (url.pathname.endsWith("/masterCategories")) return Response.json({ value: [{ displayName: "Projects" }] });
       if (init?.method && init.method !== "GET") return new Response(null, { status: 204 });
       const folder = url.pathname.match(/\/mailFolders\/([^/]+)\/messages$/)?.[1];
@@ -77,7 +79,7 @@ beforeAll(async () => {
       }
       const starred = allMail && url.searchParams.get("$filter") === "flag/flagStatus eq 'flagged'";
       const id = folder === "sentitems" ? "g-sent" : folder === "archive" ? "g-archive" : starred ? "g-starred" : allMail ? "g-all" : "g1";
-      const message = { id, subject: "Graph test", from: { emailAddress: { name: "Sender", address: "sender@example.com" } }, toRecipients: [{ emailAddress: { name: "Recipient", address: "recipient@example.com" } }], receivedDateTime: "2025-01-01T00:00:00Z", isRead: true, hasAttachments: true, bodyPreview: "Preview", body: { contentType: "text", content: "Graph body" }, flag: { flagStatus: starred ? "flagged" : "notFlagged" }, categories: ["Projects"] };
+      const message = { id, parentFolderId: "graph-archive", subject: "Graph test", from: { emailAddress: { name: "Sender", address: "sender@example.com" } }, toRecipients: [{ emailAddress: { name: "Recipient", address: "recipient@example.com" } }], receivedDateTime: "2025-01-01T00:00:00Z", isRead: true, hasAttachments: true, bodyPreview: "Preview", body: { contentType: "text", content: "Graph body" }, flag: { flagStatus: starred ? "flagged" : "notFlagged" }, categories: ["Projects"] };
       return Response.json(folder || allMail ? { value: [message] } : message);
     }
     throw new Error(`Unexpected network call: ${url.hostname}`);
@@ -88,6 +90,34 @@ afterAll(async () => {
   if (userId) await db.delete(user).where(eq(user.id, userId));
 });
 const headers = () => ({ authorization: `Bearer ${sessionToken}`, origin: "http://localhost:1420" });
+
+test("capability reads return metadata and archive state on both providers", async () => {
+  const context = { userId, headers: new Headers(headers()), hasGrant: () => true };
+  for (const [mailboxId, id, address, isRead] of [
+    [googleId, "m1", "messages-noreply@linkedin.com", false],
+    [microsoftId, "g1", "sender@example.com", true],
+  ] as const) {
+    const message = await invokeCapability({ ...context, mailboxId }, "email.get", [id]);
+    expect(message).toEqual({
+      id, threadId: id, from: { address }, isRead, isArchived: true,
+      subject: mailboxId === googleId ? "Test" : "Graph test",
+    });
+  }
+});
+
+test("capability dispatch fails closed for invalid input, grants, ownership and deferred actions", async () => {
+  const context = { userId, mailboxId: googleId, headers: new Headers(headers()), hasGrant: () => true };
+  await expect(invokeCapability(context, "email.archive", [123])).rejects.toThrow();
+  await expect(invokeCapability({ ...context, hasGrant: (grant) => grant === "email.get" }, "email.get", ["m1"]))
+    .rejects.toMatchObject({ status: 403 });
+  await expect(invokeCapability({ ...context, userId: crypto.randomUUID() }, "email.archive", ["m1"]))
+    .rejects.toMatchObject({ status: 404 });
+  await expect(invokeCapability(context, "email.archive", ["m1"])).rejects.toMatchObject({ status: 403 });
+  await expect(invokeCapability(context, "notify.send", [{ title: "Test", body: "Test" }]))
+    .rejects.toMatchObject({ code: "CAPABILITY_UNAVAILABLE" });
+  await expect(invokeCapability(context, "email.createDraft", [{ to: [], subject: "", body: "", replyTo: "m1" }]))
+    .rejects.toMatchObject({ code: "CAPABILITY_UNAVAILABLE" });
+});
 
 test("compose capabilities are served before the mailbox ID route", async () => {
   const response = await app.request("/v1/mailboxes/compose-capabilities", { headers: headers() });

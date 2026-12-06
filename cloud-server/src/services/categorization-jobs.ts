@@ -4,7 +4,7 @@ import { captureCloudEvent } from "../lib/analytics";
 import { readPayload, removePayloads, savePayload } from "./categorization-payloads";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { account } from "../db/auth-schema";
-import { listMessages, MailError, offlineProviderToken } from "./mail";
+import { listMessages, MailError, offlineProviderToken, validId } from "./mail";
 import { db } from "../db/client";
 import { categorizationBackfill as backfill, categorizationSync as sync, categorizationItem as item, categorizationMailbox as mailbox, categorizationOverride as override, categorizationView as view } from "../db/app-schema";
 import { actionCategories, boundedSummary, classify, defaultCategories, fallbackCategory, titleCaseCategory, type Category, type CategoryDefinition, type Summary } from "./categorization";
@@ -138,12 +138,20 @@ export async function runBackfillOnce(
   return true;
 }
 
-export async function setManualCategory(mailboxId: string, messageId: string, category: Category, expectedVersion: number) {
+async function writeManualCategory(
+  mailboxId: string, messageId: string, selection: { id: Category; version: number } | { name: string },
+) {
   return db.transaction(async (tx) => {
     await lockMailbox(tx, mailboxId);
-    const [row] = await tx.select().from(view).where(and(eq(view.mailboxId, mailboxId), eq(view.version, expectedVersion)));
+    const [row] = await tx.select().from(view).where(and(eq(view.mailboxId, mailboxId), "version" in selection ? eq(view.version, selection.version) : undefined))
+      .orderBy(desc(view.version)).limit(1);
     if (!row) return "conflict" as const;
-    if (category !== fallbackCategory.id && !(row.categories ?? defaultCategories).some((entry) => entry.id === category)) return "invalid" as const;
+    const categories = taxonomyFromMailbox(row).categories;
+    const matches = categories.filter((entry) =>
+      "name" in selection ? entry.name === selection.name : entry.id === selection.id,
+    );
+    if (matches.length !== 1) return "invalid" as const;
+    const category = matches[0]!.id;
     await tx.insert(override).values({ mailboxId, messageId, category, version: row.version })
       .onConflictDoUpdate({ target: [override.mailboxId, override.messageId, override.version], set: { category } });
     // Cancel pending and in-flight work for the active taxonomy.
@@ -152,6 +160,17 @@ export async function setManualCategory(mailboxId: string, messageId: string, ca
     await removePayloads(removed.map(({ id }) => id));
     return "saved" as const;
   });
+}
+
+export function setManualCategory(mailboxId: string, messageId: string, category: Category, expectedVersion: number) {
+  return writeManualCategory(mailboxId, messageId, { id: category, version: expectedVersion });
+}
+
+export async function categorizeMessageByName(mailboxId: string, messageId: string, name: string): Promise<undefined> {
+  if (!validId(messageId)) throw new MailError(400, "Invalid message ID.");
+  const result = await writeManualCategory(mailboxId, messageId, { name });
+  if (result === "conflict") throw new MailError(409, "Taxonomy version conflict.");
+  if (result === "invalid") throw new MailError(400, "Provide a unique category name.");
 }
 
 function taxonomyFromMailbox(box: Pick<typeof view.$inferSelect, "version" | "prompt" | "categories">) {

@@ -1,12 +1,11 @@
 import { enqueueMailEmbeddings, semanticMailMatches } from "../../services/semantic-mail";
-import { sanitizeComposeHtml } from "../../services/compose-html";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { eq } from "drizzle-orm";
 import { account } from "../../db/auth-schema";
 import { db } from "../../db/client";
 import { accountReference, diagnostic, diagnosticError, errorKind } from "../../lib/diagnostics";
-import { MailError, validId, ownedMailbox, hasCapability, providerToken, inboxActivity, listAttachments, downloadAttachment, loadMessage, loadConversation, listMessages, searchMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction, type OutgoingFile } from "../../services/mail";
+import { MailError, validId, ownedMailbox, hasCapability, providerToken, inboxActivity, listAttachments, downloadAttachment, loadMessage, loadConversation, listMessages, searchMessages, listLabeledMessages, listLabels, mutateMessage, createDraft, parseDraftContent, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction, type OutgoingFile } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
 import { asMailbox } from "../../services/mailbox-oauth";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
@@ -318,8 +317,7 @@ mailboxes.patch("/:mailboxId/messages/:messageId", async (c) => {
   const context = { provider: row.providerId, account: accountReference(row.id), action };
   diagnostic("mailbox.action_started", context);
   try {
-    const token = await providerToken(row, c.req.raw.headers, "modify");
-    await changeMessage(row, token, id, action, { until: body.until, labelId: body.labelId });
+    await mutateMessage(row, c.req.raw.headers, id, action, { until: body.until, labelId: body.labelId });
   } catch (error) {
     diagnostic("mailbox.action_failed", {
       ...context,
@@ -395,27 +393,6 @@ mailboxes.post("/:mailboxId/messages/send", draftLimit, async (c) => {
   return c.body(null, 202);
 });
 
-function parseDraftContent(input: unknown, allowEmpty = false) {
-  const { to, cc, bcc, subject, body, html } = (input ?? {}) as Record<string, unknown>;
-  const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
-  const validRecipients = (addresses: unknown): addresses is string[] =>
-    Array.isArray(addresses) && addresses.length <= 25 &&
-    addresses.every((address) => typeof address === "string" && address.length <= 254 && !/\s/.test(address) && email.test(address));
-  if (!validRecipients(to) || (cc !== undefined && !validRecipients(cc)) || (bcc !== undefined && !validRecipients(bcc))) {
-    throw new MailError(400, "Provide valid To, Cc, and Bcc recipients.");
-  }
-  const count = to.length + (cc?.length ?? 0) + (bcc?.length ?? 0);
-  if ((!allowEmpty && count === 0) || count > 25 ||
-    typeof subject !== "string" || subject.length > 250 || /[\x00-\x1f]/.test(subject) ||
-    typeof body !== "string" || body.length > 100_000) {
-    throw new MailError(400, "Provide valid recipients, subject, and plain text body.");
-  }
-  if (html !== undefined && (typeof html !== "string" || html.length > 200_000)) {
-    throw new MailError(400, "The formatted message is too large or invalid.");
-  }
-  return { to, cc, bcc, subject, body, html: typeof html === "string" ? sanitizeComposeHtml(html) : undefined };
-}
-
 mailboxes.get("/:mailboxId/drafts/:id", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   const draft = await loadDraft(row, await providerToken(row, c.req.raw.headers), c.req.param("id"));
@@ -432,8 +409,7 @@ mailboxes.get("/:mailboxId/drafts/:id", async (c) => {
 mailboxes.post("/:mailboxId/drafts", draftLimit, async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   const content = await readDraftContent(c.req.raw, true);
-  const token = await providerToken(row, c.req.raw.headers, "modify");
-  const saved = await saveDraft(row, token, content);
+  const saved = await createDraft(row, c.req.raw.headers, content);
   return c.json(saved, 201);
 });
 mailboxes.put("/:mailboxId/drafts/:id", draftLimit, async (c) => {

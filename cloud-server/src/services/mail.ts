@@ -135,9 +135,13 @@ export async function providerToken(row: Mailbox, headers: Headers, capability: 
     throw new MailError(401, "Mailbox authorization expired. Sign in again to reconnect.");
   }
 }
-export async function offlineProviderToken(row: Mailbox) {
-  if (row.separateGrant && hasReadAccess(row)) return connectedMailboxToken(row);
-  if (!hasReadAccess(row) || !row.refreshToken ||
+export async function offlineProviderToken(row: Mailbox, capability: Capability = "read") {
+  if (!hasCapability(row, capability)) {
+    if (capability === "read") throw new MailError(401, "Reconnect this mailbox to enable background categorization.");
+    throw new MailError(403, "Reconnect this account to grant mailbox access.");
+  }
+  if (row.separateGrant) return connectedMailboxToken(row);
+  if (!row.refreshToken ||
     (row.refreshTokenExpiresAt && row.refreshTokenExpiresAt <= new Date())) {
     throw new MailError(401, "Reconnect this mailbox to enable background categorization.");
   }
@@ -271,16 +275,57 @@ function graphMessage(data: any, includeBody: boolean): Message {
   if (includeBody && data.body?.content) { if (data.body.contentType?.toLowerCase() === "html") message.html = data.body.content; else message.body = data.body.content; }
   return message;
 }
-export async function loadMessage(row: Mailbox, token: string, id: string, full = false): Promise<Message> {
+async function fetchMessage(row: Mailbox, token: string, id: string, mode: "metadata" | "summary" | "full") {
   if (!validId(id)) throw new MailError(400, "Invalid message ID.");
+  const encodedId = encodeURIComponent(id);
   if (row.providerId === "google") {
-    // Metadata responses omit MIME parts, so attachment detection needs the full structure.
-    const params = new URLSearchParams({ format: "full" });
-    return gmailMessage(await providerFetch(`${gmailBase}/${encodeURIComponent(id)}?${params}`, token), full);
+    // Desktop attachment detection needs the full MIME structure.
+    const params = mode === "metadata"
+      ? new URLSearchParams([["format", "metadata"], ["metadataHeaders", "From"], ["metadataHeaders", "Subject"]])
+      : new URLSearchParams({ format: "full" });
+    return providerFetch(`${gmailBase}/${encodedId}?${params}`, token);
   }
-  const fields = "id,conversationId,internetMessageId,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories" + (full ? ",body" : "");
-  return graphMessage(await providerFetch(`${graphBase}/${encodeURIComponent(id)}?$select=${fields}`, token), full);
+  const fields = mode === "metadata"
+    ? "id,conversationId,subject,from,isRead,parentFolderId"
+    : "id,conversationId,internetMessageId,subject,from,toRecipients,receivedDateTime,isRead,bodyPreview,hasAttachments,flag,categories" + (mode === "full" ? ",body" : "");
+  return providerFetch(`${graphBase}/${encodedId}?$select=${fields}`, token);
 }
+
+export async function loadMessage(row: Mailbox, token: string, id: string, full = false): Promise<Message> {
+  const data = await fetchMessage(row, token, id, full ? "full" : "summary");
+  return row.providerId === "google" ? gmailMessage(data, full) : graphMessage(data, full);
+}
+
+export async function readMessageSnapshot(row: Mailbox, headers: Headers | undefined, id: string) {
+  if (!validId(id)) throw new MailError(400, "Invalid message ID.");
+  const token = await mailActionToken(row, headers, "read");
+  const data = await fetchMessage(row, token, id, "metadata");
+  const google = row.providerId === "google";
+  const message = google ? gmailMessage(data, false) : graphMessage(data, false);
+  let archived: boolean;
+  let subject: string;
+  if (google) {
+    const labels: string[] = data.labelIds ?? [];
+    archived = !["INBOX", "SPAM", "TRASH", "DRAFT"].some((label) => labels.includes(label));
+    subject = data.payload?.headers?.find((header: { name: string }) => header.name.toLowerCase() === "subject")?.value ?? "";
+  } else {
+    const folder = await providerFetch("https://graph.microsoft.com/v1.0/me/mailFolders/archive?$select=id", token);
+    if (typeof folder.id !== "string" || typeof data.parentFolderId !== "string") {
+      throw new MailError(502, "Could not determine the message archive state.");
+    }
+    archived = data.parentFolderId === folder.id;
+    subject = data.subject ?? "";
+  }
+  return {
+    id: message.id,
+    threadId: message.conversationId ?? message.id,
+    from: { address: message.senderEmail ?? "" },
+    subject,
+    isRead: !message.unread,
+    isArchived: archived,
+  };
+}
+
 export async function loadConversation(row: Mailbox, token: string, messageId: string) {
   const anchor = await loadMessage(row, token, messageId);
   const id = anchor.conversationId;
@@ -936,4 +981,38 @@ async function gmailAttachmentBytes(path: string, token: string, entry: ReturnTy
     : entry.body.data;
   if (typeof data !== "string" && entry.info.size !== 0) throw new MailError(502, "Attachment data is unavailable.");
   return Buffer.from(data ?? "", "base64url");
+}
+
+export function mailActionToken(row: Mailbox, headers: Headers | undefined, capability: Capability) {
+  return headers ? providerToken(row, headers, capability) : offlineProviderToken(row, capability);
+}
+
+export async function mutateMessage(row: Mailbox, headers: Headers | undefined, id: string, action: MessageAction, options?: MessageActionOptions) {
+  if (!validId(id)) throw new MailError(400, "Invalid message ID.");
+  return changeMessage(row, await mailActionToken(row, headers, "modify"), id, action, options);
+}
+
+export function parseDraftContent(input: unknown, allowEmpty = false) {
+  const { to, cc, bcc, subject, body, html } = (input ?? {}) as Record<string, unknown>;
+  const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
+  const validRecipients = (addresses: unknown): addresses is string[] =>
+    Array.isArray(addresses) && addresses.length <= 25 &&
+    addresses.every((address) => typeof address === "string" && address.length <= 254 && !/\s/.test(address) && email.test(address));
+  if (!validRecipients(to) || (cc !== undefined && !validRecipients(cc)) || (bcc !== undefined && !validRecipients(bcc))) {
+    throw new MailError(400, "Provide valid To, Cc, and Bcc recipients.");
+  }
+  const count = to.length + (cc?.length ?? 0) + (bcc?.length ?? 0);
+  if ((!allowEmpty && count === 0) || count > 25 ||
+    typeof subject !== "string" || subject.length > 250 || /[\x00-\x1f]/.test(subject) ||
+    typeof body !== "string" || body.length > 100_000) {
+    throw new MailError(400, "Provide valid recipients, subject, and plain text body.");
+  }
+  if (html !== undefined && (typeof html !== "string" || html.length > 200_000)) {
+    throw new MailError(400, "The formatted message is too large or invalid.");
+  }
+  return { to, cc, bcc, subject, body, html: typeof html === "string" ? sanitizeComposeHtml(html) : undefined };
+}
+
+export async function createDraft(row: Mailbox, headers: Headers | undefined, content: DraftContent) {
+  return saveDraft(row, await mailActionToken(row, headers, "modify"), content);
 }

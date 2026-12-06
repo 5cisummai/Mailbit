@@ -15,6 +15,7 @@
     "test:integration": "./scripts/test-integration.sh"
   },
   "dependencies": {
+    "@mailbit/capabilities": "file:../packages/capabilities",
     "@resvg/resvg-js": "^2.6.2",
     "ai": "^7.1.0",
     "better-auth": "^1.7.29",
