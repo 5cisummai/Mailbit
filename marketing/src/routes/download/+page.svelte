@@ -36,7 +36,7 @@
 	/>
 </svelte:head>
 
-<main class="relative mx-auto max-w-7xl border-x border-foreground/5">
+<main class="relative mx-auto max-w-[88rem] border-x border-foreground/5">
 	<section class="px-5 pb-20 pt-16 sm:px-8 sm:pb-28 sm:pt-24 lg:px-12">
 		<div class="mx-auto max-w-2xl text-center">
 			<h1 class="mt-5 font-serif text-4xl leading-tight tracking-tight sm:text-5xl">

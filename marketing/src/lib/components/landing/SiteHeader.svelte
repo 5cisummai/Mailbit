@@ -20,7 +20,7 @@
 </script>
 
 <header class="sticky top-0 z-40 bg-background/90 backdrop-blur-md">
-	<div class="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+	<div class="mx-auto flex h-16 max-w-[88rem] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
 		<a href="/" class="inline-flex items-center gap-2 font-serif text-2xl font-normal leading-none tracking-tight text-foreground"><img src="/mailbit-mark.svg" alt="" class="size-8" />Mailbit</a>
 
 		<nav aria-label="Main navigation" class="hidden items-center gap-1 rounded-full bg-muted/50 p-1 md:flex">

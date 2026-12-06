@@ -16,8 +16,8 @@
 	/>
 </svelte:head>
 
-<main class="relative mx-auto max-w-7xl">
-	<div aria-hidden="true" class="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-full max-w-7xl -translate-x-1/2 border-x border-foreground/5"></div>
+<main class="relative mx-auto max-w-[88rem]">
+	<div aria-hidden="true" class="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-full max-w-[88rem] -translate-x-1/2 border-x border-foreground/5"></div>
 	<Hero />
 	<EmailSection />
 	<ViewsSection />

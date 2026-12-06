@@ -15,7 +15,7 @@
 </script>
 
 <section class={cn('relative overflow-hidden bg-background', className)}>
-	<div aria-hidden="true" class="pointer-events-none absolute inset-0 bg-[radial-gradient(circle,#e4e4e4_1px,transparent_1px)] [background-size:14px_14px] [mask-image:linear-gradient(to_bottom,transparent,black_28%,black_72%,transparent)]"></div>
+	<div aria-hidden="true" class="pointer-events-none absolute inset-0 bg-[radial-gradient(circle,var(--muted-foreground)_1px,transparent_1px)] [background-size:14px_14px] [mask-image:linear-gradient(to_bottom,transparent,black_28%,black_72%,transparent)]"></div>
 	<div class="relative mx-auto max-w-5xl px-4 pb-16 pt-20 text-center sm:px-6 sm:pb-20 sm:pt-24 lg:px-8 lg:pt-28">
 		<h1 class="text-2xl leading-snug tracking-tight text-foreground sm:text-3xl lg:text-4xl">
 			{headline}

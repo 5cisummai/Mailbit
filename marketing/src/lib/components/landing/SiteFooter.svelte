@@ -1,5 +1,5 @@
 <footer class="border-t border-border bg-muted/40">
-	<div class="mx-auto max-w-7xl border-x border-foreground/5">
+	<div class="mx-auto max-w-[88rem] border-x border-foreground/5">
 		<div class="grid gap-10 px-6 py-14 sm:grid-cols-[1fr_auto] sm:px-8 sm:py-16">
 			<a href="/" class="inline-flex w-fit items-center gap-2 self-start font-serif text-2xl leading-none tracking-tight text-foreground">
 				<img src="/mailbit-mark.svg" alt="" class="size-8" />Mailbit
