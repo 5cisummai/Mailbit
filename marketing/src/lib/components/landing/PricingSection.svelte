@@ -17,7 +17,7 @@
 			<li class="flex items-start gap-3"><Infinity class="mt-0.5 size-4 shrink-0" aria-hidden="true" />Unlimited emails with no Mailbit quota</li>
 			<li class="flex items-start gap-3"><Mail class="mt-0.5 size-4 shrink-0" aria-hidden="true" />Connect Gmail and Outlook accounts</li>
 			<li class="flex items-start gap-3"><Keyboard class="mt-0.5 size-4 shrink-0" aria-hidden="true" />Search, labels, and keyboard shortcuts</li>
-			<li class="flex items-start gap-3"><Sparkles class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>Almost unlimited AI filters <span class="block text-xs text-muted-foreground">Monthly usage limit applies.</span></span></li>
+			<li class="flex items-start gap-3"><Sparkles class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>AI-powered email filters <span class="block text-xs text-muted-foreground">$2 in monthly AI usage included.</span></span></li>
 		</ul>
 	</article>
 </section>
