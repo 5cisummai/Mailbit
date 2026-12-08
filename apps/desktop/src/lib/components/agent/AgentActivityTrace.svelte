@@ -30,7 +30,7 @@
     {#if item.action === "reasoning" && item.summary}
       <Trace.Collapsible>
         <Trace.CollapsibleTrigger class="underline-offset-4 hover:underline focus-visible:underline [&>[data-slot=trace-icon]]:hidden">
-          <Trace.Line status={item.status === "running" ? "running" : undefined}>
+          <Trace.Line class="text-base" status={item.status === "running" ? "running" : undefined}>
             <Trace.Title>{item.status === "running" ? "Reasoning" : "Reasoning summary"}</Trace.Title>
             {#if item.durationMs !== undefined}
               <Trace.Description>{formatDuration(item.durationMs)}</Trace.Description>
@@ -42,7 +42,7 @@
         </Trace.CollapsibleContent>
       </Trace.Collapsible>
     {:else if item.action === "reasoning"}
-      <Trace.Line status={item.status === "running" ? "running" : undefined}>
+      <Trace.Line class="text-base" status={item.status === "running" ? "running" : undefined}>
         <Trace.Title>Reasoning</Trace.Title>
         {#if item.durationMs !== undefined}
           <Trace.Description>{formatDuration(item.durationMs)}</Trace.Description>
@@ -52,7 +52,7 @@
       {@const Icon = icons[item.action]}
       {@const label = labels[item.action][item.status]}
       {#snippet toolLine()}
-        <Trace.Line status={item.status === "done" ? undefined : item.status}>
+        <Trace.Line class="text-base" status={item.status === "done" ? undefined : item.status}>
           <Trace.Icon><Icon /></Trace.Icon>
           <Trace.Title>{label}</Trace.Title>
           {#if item.count !== undefined}
@@ -66,7 +66,7 @@
             {@render toolLine()}
           </Trace.CollapsibleTrigger>
           <Trace.CollapsibleContent>
-            <div class="flex min-w-0 flex-col gap-2 text-sm">
+            <div class="flex min-w-0 flex-col gap-2 text-base">
               {#if item.code !== undefined}
                 <pre class="max-h-60 overflow-auto rounded-md border bg-muted px-3 py-2 text-xs text-foreground"><code>{item.code}</code></pre>
               {/if}
@@ -102,20 +102,20 @@
     {/if}
   {/each}
   {#each notes as note}
-    <p class="text-sm wrap-break-word text-muted-foreground">{note}</p>
+    <p class="text-base wrap-break-word text-muted-foreground">{note}</p>
   {/each}
 {/snippet}
 
-<Trace.Root aria-label="Agent activity" class="gap-1">
+<Trace.Root aria-label="Agent activity" class="gap-1 text-base [&_[data-slot=trace-line]]:text-base">
   {#if durationMs !== undefined}
     <Trace.Collapsible>
       <Trace.CollapsibleTrigger>
-        <Trace.Line><Trace.Title>Worked for {formatDuration(durationMs)}</Trace.Title></Trace.Line>
+        <Trace.Line class="text-base"><Trace.Title>Worked for {formatDuration(durationMs)}</Trace.Title></Trace.Line>
       </Trace.CollapsibleTrigger>
       <Trace.CollapsibleContent>
-        <Trace.Root class="gap-1">
+        <Trace.Root class="gap-1 text-base [&_[data-slot=trace-line]]:text-base">
           {#if !items.length && !notes.length}
-            <Trace.Line><Trace.Title>Prepared a reply</Trace.Title></Trace.Line>
+            <Trace.Line class="text-base"><Trace.Title>Prepared a reply</Trace.Title></Trace.Line>
           {:else}
             {@render details()}
           {/if}
@@ -125,7 +125,7 @@
   {:else}
     {@render details()}
     {#if active && !writing && !items.some(({ status }) => status === "running")}
-      <Trace.Line status="running" role="status">
+      <Trace.Line status="running" role="status" class="text-base">
         <Trace.Title class="motion-safe:animate-pulse">Planning next moves</Trace.Title>
       </Trace.Line>
     {/if}

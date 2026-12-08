@@ -4,7 +4,7 @@
   let { text, streaming = false }: { text: string; streaming?: boolean } = $props();
 </script>
 
-<div class="min-w-0 max-w-full text-sm leading-relaxed break-words">
+<div class="min-w-0 max-w-full text-base leading-relaxed break-words">
   <Streamdown
     content={text}
     mode={streaming ? "streaming" : "static"}

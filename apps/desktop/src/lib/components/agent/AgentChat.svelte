@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ArrowUp, History, Navigation, Plus } from "@lucide/svelte";
+  import { ArrowUp, ChevronDown, Navigation, Plus } from "@lucide/svelte";
   import MailEmptyState from "$lib/components/mail/MailEmptyState.svelte";
   import * as Bubble from "$lib/components/ui/bubble";
   import { onDestroy, onMount, tick } from "svelte";
@@ -9,12 +9,13 @@
   } from "$lib/api";
   import AgentActivityTrace from "./AgentActivityTrace.svelte";
   import AgentMarkdown from "./AgentMarkdown.svelte";
+  import { AGENT_MODEL_OPTIONS, DEFAULT_AGENT_MODEL_ID } from "./agent-models";
   import { cn } from "$lib/utils";
   import { buttonVariants } from "$lib/components/ui/button";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
-  import * as InputGroup from "$lib/components/ui/input-group";
   import * as Message from "$lib/components/ui/message";
   import * as MessageScroller from "$lib/components/ui/message-scroller";
+  import * as Select from "$lib/components/ui/select";
 
   type ChatMessage = { id: string; role: "user" | "assistant"; text: string; activity?: AgentActivity[]; notes?: string[]; durationMs?: number };
   let { mailboxId }: { mailboxId?: string } = $props();
@@ -39,6 +40,10 @@
 
   let messages = $state<ChatMessage[]>([]);
   let draft = $state("");
+  let selectedModelId = $state(DEFAULT_AGENT_MODEL_ID);
+  const selectedModel = $derived(
+    AGENT_MODEL_OPTIONS.find((model) => model.id === selectedModelId) ?? AGENT_MODEL_OPTIONS[0],
+  );
   let sending = $state(false);
   let error = $state("");
   let activity = $state<AgentActivity[]>([]);
@@ -63,7 +68,7 @@
   }
 
   async function openConversation(id: string) {
-    if (sending || loading) return;
+    if (sending || loading || conversationId === id) return;
     loading = true;
     error = "";
     try {
@@ -110,6 +115,7 @@
   });
 
   function newConversation() {
+    if (sending || loading) return;
     conversationId = undefined;
     messages = [];
     draft = "";
@@ -181,18 +187,48 @@
   }
 </script>
 
+<div class="flex min-h-0 min-w-0 flex-1 flex-col">
 <section
-  aria-label="Agent chat"
-  class="flex min-h-0 flex-1 flex-col"
+  aria-label="Agent task"
+  class="flex min-h-0 min-w-0 flex-1 flex-col"
   class:overflow-y-auto={messages.length === 0}
 >
+  <div class="flex shrink-0 items-center px-3 pt-2">
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger
+        class={buttonVariants({ variant: "ghost", size: "sm" })}
+        aria-label="Task history"
+      >
+        Tasks
+        <ChevronDown aria-hidden="true" />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Content side="bottom" align="start" class="w-72">
+        <DropdownMenu.Group>
+          <DropdownMenu.Item disabled={sending || loading} onSelect={newConversation}>New task</DropdownMenu.Item>
+        </DropdownMenu.Group>
+        {#if conversations.length}
+          <DropdownMenu.Separator />
+          <DropdownMenu.RadioGroup value={conversationId ?? ""} onValueChange={openConversation}>
+            {#each conversations as chat (chat.id)}
+              <DropdownMenu.RadioItem value={chat.id} disabled={sending || loading} closeOnSelect title={chat.title}>
+                <span class="truncate">{chat.title}</span>
+              </DropdownMenu.RadioItem>
+            {/each}
+          </DropdownMenu.RadioGroup>
+        {:else}
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item disabled>{loading ? "Loading tasks…" : "No saved tasks"}</DropdownMenu.Item>
+        {/if}
+      </DropdownMenu.Content>
+    </DropdownMenu.Root>
+  </div>
   {#if messages.length === 0}
     <MailEmptyState icon={Navigation} title={loading ? "Loading conversation…" : "What can I help you with?"} class="min-h-32 flex-1" />
   {:else}
     <MessageScroller.Provider autoScroll>
       <MessageScroller.Root class="min-h-0 flex-1">
         <MessageScroller.Viewport>
-          <MessageScroller.Content class="mx-auto max-w-2xl gap-5 px-5 pt-12 pb-6">
+          <MessageScroller.Content class="mx-auto max-w-2xl gap-5 px-4 pt-12 pb-10">
             {#each messages as message, index (message.id)}
               <MessageScroller.Item
                 messageId={message.id}
@@ -204,7 +240,7 @@
                     {#if message.role === "user"}
                       <Bubble.Root align="end">
                         <Bubble.Content class={cn(
-                          "rounded-[1.25rem] px-3.5 py-2 whitespace-pre-wrap",
+                          "rounded-[1.25rem] px-3.5 py-2 text-base whitespace-pre-wrap",
                           messages[index - 1]?.role === "user" && "rounded-tr-[0.375rem]",
                           messages[index + 1]?.role === "user" && "rounded-br-[0.375rem]",
                         )}>
@@ -238,63 +274,87 @@
     </MessageScroller.Provider>
   {/if}
 
-  <form onsubmit={submit} class="mx-auto flex w-full max-w-2xl shrink-0 flex-col gap-2 px-5 pb-5">
+  <div class="mx-auto flex w-full max-w-2xl shrink-0 flex-col gap-2 px-4 pt-2 pb-4">
     {#if error}
       <p role="alert" class="text-sm text-destructive">{error}</p>
     {/if}
-    <InputGroup.Root class="rounded-[1.75rem] border-border/80 bg-card shadow-xs focus-within:border-border/80! focus-within:ring-0! focus-within:outline-none!">
-      <InputGroup.Textarea
-        bind:value={draft}
-        bind:ref={input}
-        aria-label="Message"
-        placeholder="Ask about your mail…"
-        rows={2}
-        maxlength={6000}
-        class="field-sizing-content max-h-48 min-h-16 px-4 pt-3.5 pb-1 text-sm leading-relaxed focus:border-transparent! focus:ring-0! focus:outline-none!"
-        onkeydown={(event) => {
-          if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
-          event.preventDefault();
-          event.currentTarget.form?.requestSubmit();
-        }}
-      />
-      <InputGroup.Addon align="block-end" class="justify-between gap-2 px-3 pt-1 pb-3">
-        <div class="flex min-w-0 items-center gap-1">
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger class={buttonVariants({ variant: "secondary", size: "icon-sm", class: "rounded-full" })} aria-label="Add a prompt" title="Add a prompt">
-              <Plus />
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Content side="top" onCloseAutoFocus={focusAfterInsert}>
-              <DropdownMenu.Group>
-                <DropdownMenu.Item onSelect={() => insert("Find emails about ")}>Find emails</DropdownMenu.Item>
-                <DropdownMenu.Item onSelect={() => insert("Help me write a rule for ")}>Draft a mail rule</DropdownMenu.Item>
-              </DropdownMenu.Group>
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger class={buttonVariants({ variant: "ghost", size: "icon-sm", class: "rounded-full" })} disabled={sending || loading} aria-label="Conversation history" title="Conversation history">
-              <History />
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Content side="top" class="w-64">
-              <DropdownMenu.Group>
-                <DropdownMenu.Item onSelect={newConversation}>New chat</DropdownMenu.Item>
-              </DropdownMenu.Group>
-              {#if conversations.length}
-                <DropdownMenu.Separator />
-                <DropdownMenu.RadioGroup value={conversationId ?? ""} onValueChange={openConversation}>
-                  {#each conversations as chat (chat.id)}
-                    <DropdownMenu.RadioItem value={chat.id}>
-                      <span class="truncate">{chat.title}</span>
-                    </DropdownMenu.RadioItem>
-                  {/each}
-                </DropdownMenu.RadioGroup>
-              {/if}
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
+    <form
+      class="relative flex max-h-[300px] min-h-[80px] w-full flex-col gap-3 rounded-[24px] border border-black/8 bg-card pt-3 pb-2 shadow-xs dark:border-border"
+      onsubmit={submit}
+    >
+      <div class="flex-1 ps-4 pe-2">
+        <textarea
+          bind:value={draft}
+          bind:this={input}
+          aria-label="Message"
+          placeholder="Ask about your mail…"
+          rows={1}
+          maxlength={6000}
+          class="field-sizing-content max-h-48 min-h-8 w-full resize-none overflow-auto bg-transparent px-0 py-0 text-base leading-6 outline-none placeholder:text-muted-foreground/70"
+          onkeydown={(event) => {
+            if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }}
+        ></textarea>
+      </div>
+      <div class="flex items-center justify-between gap-2 px-2 py-0">
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger
+            class={buttonVariants({
+              variant: "ghost",
+              size: "icon-sm",
+              class: "size-8 rounded-full p-0 text-foreground shadow-none hover:bg-muted",
+            })}
+            aria-label="Add a prompt"
+            title="Add a prompt"
+          >
+            <Plus />
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content side="top" align="start" class="w-56" onCloseAutoFocus={focusAfterInsert}>
+            <DropdownMenu.Group>
+              <DropdownMenu.Item onSelect={() => insert("Find emails about ")}>Find emails</DropdownMenu.Item>
+              <DropdownMenu.Item onSelect={() => insert("Help me write a rule for ")}>Draft a mail rule</DropdownMenu.Item>
+            </DropdownMenu.Group>
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
+        <div class="flex items-center gap-2">
+          <Select.Root
+            type="single"
+            value={selectedModelId}
+            onValueChange={(value) => {
+              if (value) selectedModelId = value;
+            }}
+          >
+            <Select.Trigger
+              class="h-8 shrink-0 gap-1 rounded-full border-transparent bg-transparent px-2.5 text-sm text-muted-foreground shadow-none hover:bg-muted hover:text-foreground dark:bg-transparent dark:hover:bg-muted/50 [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-60"
+              aria-label="Model"
+            >
+              <span class="truncate">{selectedModel.label}</span>
+            </Select.Trigger>
+            <Select.Content align="end" class="min-w-[10.5rem]">
+              {#each AGENT_MODEL_OPTIONS as model (model.id)}
+                <Select.Item value={model.id}>{model.label}</Select.Item>
+              {/each}
+            </Select.Content>
+          </Select.Root>
+          <button
+            type="submit"
+            class={cn(
+              buttonVariants({ size: "icon-sm" }),
+              "size-8 rounded-full p-0 shadow-none",
+              draft.trim() && !sending && !loading
+                ? "bg-foreground text-background hover:bg-foreground/85"
+                : "border-0 bg-muted text-muted-foreground hover:bg-muted",
+            )}
+            aria-label="Send message"
+            disabled={!draft.trim() || sending || loading}
+          >
+            <ArrowUp class="size-4" />
+          </button>
         </div>
-        <InputGroup.Button type="submit" variant="default" size="icon-sm" class="shrink-0 rounded-full" aria-label="Send message" disabled={!draft.trim() || sending || loading}>
-          <ArrowUp />
-        </InputGroup.Button>
-      </InputGroup.Addon>
-    </InputGroup.Root>
-  </form>
+      </div>
+    </form>
+  </div>
 </section>
+</div>
