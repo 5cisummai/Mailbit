@@ -67,10 +67,6 @@
 			reverse ? 'lg:order-1' : ''
 		)}
 	>
-		<div
-			aria-hidden="true"
-			class="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,#d4d4d4_1px,transparent_1px)] [background-size:18px_18px] opacity-50"
-		></div>
 		<div class="relative w-full max-w-md">
 			{#if media}
 				{@render media()}

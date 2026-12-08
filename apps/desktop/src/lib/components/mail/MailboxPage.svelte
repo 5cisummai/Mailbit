@@ -1481,12 +1481,27 @@
 
   const searchStatus = $derived(
     !selectedMailbox ? "Select a mailbox to search."
-      : mailSearch.trim().length < 2 ? "Enter at least two characters to search this mailbox."
+      : mailSearch.trim().length < 2 ? ""
       : mailboxSearchPending ? "Searching mailbox…"
       : mailboxSearchError || (mailboxSearchResults.length ? "" : "No matching emails."),
   );
 
-  function openSearchResult(message: ApiMessage) {
+  const searchSuggestions = $derived.by(() => {
+    if (!selectedMailbox || mailSearch.trim().length >= 2) return [] as Message[];
+    const priorityIds = activeCategories
+      .filter(({ id }) => id !== "uncategorized" && id !== "done")
+      .slice(0, Math.max(1, Math.ceil(activeCategories.length / 2)))
+      .map(({ id }) => id);
+    const priority = new Set(priorityIds);
+    const candidates = priority.size
+      ? messages.filter((message) => priority.has(message.category ?? ""))
+      : messages;
+    return [...candidates]
+      .sort((a, b) => +b.receivedAt - +a.receivedAt)
+      .slice(0, 8);
+  });
+
+  function openSearchResult(message: Pick<Message, "id">) {
     const mailbox = selectedMailbox;
     if (!mailbox) return;
     if (isTauri()) void invoke("record_mail_feature", { feature: "search" }).catch(() => {});
@@ -2603,7 +2618,7 @@
   </Dialog.Content>
 </Dialog.Root>
 
-{#snippet searchResult(message: ApiMessage)}
+{#snippet searchResult(message: Pick<Message, "subject" | "sender" | "preview">)}
   <Mail size={16} class="shrink-0 text-muted-foreground" />
   <span class="min-w-0 flex-1">
     <span class="block truncate">{message.subject}</span>
@@ -2617,6 +2632,16 @@
   <Command.List class="min-h-44 max-h-[65vh] px-1 pb-2">
     {#if searchStatus}
       <p role="status" class="px-3 py-5 text-center text-sm text-muted-foreground">{searchStatus}</p>
+    {:else if mailSearch.trim().length < 2}
+      {#if searchSuggestions.length}
+        <Command.Group heading="Recent">
+          {#each searchSuggestions as message (message.id)}
+            <Command.Item value={`recent:${message.id}`} onSelect={() => openSearchResult(message)}>
+              {@render searchResult(message)}
+            </Command.Item>
+          {/each}
+        </Command.Group>
+      {/if}
     {:else}
       <Command.Group heading="Mailbox results">
         {#each mailboxSearchResults as message (message.id)}
