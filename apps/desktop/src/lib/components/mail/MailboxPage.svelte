@@ -20,12 +20,14 @@
   import { MediaQuery, SvelteSet } from "svelte/reactivity";
   import * as Command from "$lib/components/ui/command";
   import { Input } from "$lib/components/ui/input";
+  import { aiSettings } from "$lib/settings/ai.svelte";
   import { uiSettings } from "$lib/settings/ui.svelte";
   import { readingSettings } from "$lib/settings/reading.svelte";
   import { onMount, tick, untrack } from "svelte";
   import { ApiError, getSessionToken, hasSession, peekRequest, peekSenderPhoto, request, requestSenderPhoto, senderPhotoKeys, senderPhotoMaxAge, signOut } from "$lib/api";
   import { categoryDefinitions, type Taxonomy } from "$lib/settings/categorization";
   import MailList from "./MailList.svelte";
+  import MailListRow from "./MailListRow.svelte";
   import MailEmptyState from "./MailEmptyState.svelte";
   import AgentChat from "$lib/components/agent/AgentChat.svelte";
   import MailViewer from "./MailViewer.svelte";
@@ -1671,11 +1673,11 @@
     }
   }
 
-  const actions = [
+  const actions = $derived([
     { label: "Compose", icon: SquarePen },
     { label: "Search", icon: Search },
-    { label: "Agent", icon: Navigation },
-  ];
+    ...(aiSettings.agent.checked ? [{ label: "Agent", icon: Navigation }] : []),
+  ]);
   const primaryFolders = [{ label: "Starred", icon: Star }, { label: "Archive", icon: Archive }];
   const secondaryFolders = [
     { label: "Sent", icon: Send },
@@ -1695,6 +1697,12 @@
   });
   const selectedItem = $derived(overlayItem ?? folderLabel);
   const isMailView = $derived(overlayItem === null);
+
+  $effect(() => {
+    if (overlayItem === "Agent" && !aiSettings.agent.checked) {
+      overlayItem = null;
+    }
+  });
 
   async function restoreQueuedDraft(path: string, draft: ComposeDraftState) {
     if (window.location.pathname !== path) await goto(path);
@@ -1725,6 +1733,7 @@
       openCompose();
       return;
     }
+    if (label === "Agent" && !aiSettings.agent.checked) return;
     overlayItem = label;
   }
 
@@ -2618,12 +2627,40 @@
   </Dialog.Content>
 </Dialog.Root>
 
-{#snippet searchResult(message: Pick<Message, "subject" | "sender" | "preview">)}
-  <Mail size={16} class="shrink-0 text-muted-foreground" />
-  <span class="min-w-0 flex-1">
-    <span class="block truncate">{message.subject}</span>
-    <span class="block truncate text-xs text-muted-foreground">{message.sender} · {message.preview}</span>
-  </span>
+{#snippet searchResultRow(message: Message, index: number, value: string)}
+  {@const comfortable = uiSettings.mailListDensity === "comfortable"}
+  {@const expandedAttachments =
+    uiSettings.mailListDensity !== "compact"
+    && visibleFields.includes("attachments")
+    && hasAttachments(message)}
+  <Command.Item
+    {value}
+    onSelect={() => openSearchResult(message)}
+    class="w-full items-stretch gap-0 p-0 [&>svg]:hidden data-selected:bg-muted"
+  >
+    <div
+      class={[
+        "group pointer-events-none flex w-full min-w-0 rounded-md px-3 text-sm hover:bg-muted/70",
+        comfortable ? "items-start gap-2.5 py-2.5" :
+          expandedAttachments ? "items-start gap-2 py-2" : "items-center gap-2",
+        uiSettings.mailListDensity === "compact" ? "min-h-8" :
+          comfortable ? (expandedAttachments ? "min-h-[84px]" : "min-h-14") :
+          expandedAttachments ? "min-h-20" : "min-h-10",
+      ]}
+    >
+      <MailListRow
+        {message}
+        {index}
+        {visibleFields}
+        interactive={false}
+        selectable={false}
+        emptyFolder={mailFolders.all}
+        mailboxId={selectedMailbox}
+        categories={activeCategories}
+        senderPhoto={photoEntries[photoKey(message)]?.photo ?? null}
+      />
+    </div>
+  </Command.Item>
 {/snippet}
 
 <Command.Dialog bind:open={searchOpen} onCloseAutoFocus={restoreSearchFocus} title="Search Mailbit"
@@ -2635,19 +2672,15 @@
     {:else if mailSearch.trim().length < 2}
       {#if searchSuggestions.length}
         <Command.Group heading="Recent">
-          {#each searchSuggestions as message (message.id)}
-            <Command.Item value={`recent:${message.id}`} onSelect={() => openSearchResult(message)}>
-              {@render searchResult(message)}
-            </Command.Item>
+          {#each searchSuggestions as message, index (message.id)}
+            {@render searchResultRow(message, index, `recent:${message.id}`)}
           {/each}
         </Command.Group>
       {/if}
     {:else}
       <Command.Group heading="Mailbox results">
-        {#each mailboxSearchResults as message (message.id)}
-          <Command.Item value={message.id} onSelect={() => openSearchResult(message)}>
-            {@render searchResult(message)}
-          </Command.Item>
+        {#each mailboxSearchResults as message, index (message.id)}
+          {@render searchResultRow({ ...message, receivedAt: new Date(message.receivedAt) }, index, message.id)}
         {/each}
       </Command.Group>
     {/if}

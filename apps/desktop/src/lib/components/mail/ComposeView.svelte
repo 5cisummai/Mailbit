@@ -26,7 +26,7 @@
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { onMount, tick } from "svelte";
   import RichComposeBody from "./RichComposeBody.svelte";
-  import { Link, List, ListOrdered, Paperclip, Quote, Send, X } from "@lucide/svelte";
+  import { Link, List, ListOrdered, Paperclip, Pencil, Quote, Send, X } from "@lucide/svelte";
   import { attachmentsPath, fetchAttachment, messageAttachments } from "$lib/mail-attachments";
   import { getSessionToken, request } from "$lib/api";
   import * as Card from "$lib/components/ui/card";
@@ -476,7 +476,7 @@
   <div class="min-h-0 flex-1 overflow-y-auto">
     <div class="mx-auto flex min-h-full w-full max-w-4xl flex-col p-3 sm:p-5">
       <header class="grid gap-4 px-6 pt-6">
-        <div>
+        <div class="relative">
           <label class="sr-only" for="compose-subject">Subject</label>
           <Input
             id="compose-subject"
@@ -485,11 +485,20 @@
             class={`${fieldClass} h-auto px-0 py-1 text-2xl font-semibold tracking-tight md:text-2xl`}
             type="text"
             autocomplete="off"
-            placeholder="Subject"
+            placeholder=""
             aria-invalid={errorField === "subject"}
             aria-describedby={errorField === "subject" ? "compose-error" : undefined}
             disabled={fieldsDisabled}
           />
+          {#if !subject}
+            <div
+              class="pointer-events-none absolute inset-y-0 left-0 flex items-center gap-2 text-2xl font-semibold tracking-tight text-muted-foreground"
+              aria-hidden="true"
+            >
+              Subject
+              <Pencil class="size-5" aria-hidden="true" />
+            </div>
+          {/if}
         </div>
         <div class="grid gap-2 text-sm">
           {#if fromLabel || fromOptions.length}

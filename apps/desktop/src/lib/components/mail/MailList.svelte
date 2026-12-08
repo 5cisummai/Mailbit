@@ -1,31 +1,20 @@
 <script lang="ts">
-  import { timeZonePreference } from "$lib/settings/time-zone.svelte";
   import { tick, type Snippet } from "svelte";
   import { flip } from "svelte/animate";
   import { prefersReducedMotion } from "svelte/motion";
-  import * as DropdownMenu from "$lib/components/ui/dropdown-menu";
   import * as Collapsible from "$lib/components/ui/collapsible";
-  import * as Avatar from "$lib/components/ui/avatar";
   import { uiSettings } from "$lib/settings/ui.svelte";
   import { Button } from "$lib/components/ui/button";
-  import { Badge } from "$lib/components/ui/badge";
-  import CheckIcon from "@lucide/svelte/icons/check";
   import { Checkbox } from "$lib/components/ui/checkbox";
   import { Skeleton } from "$lib/components/ui/skeleton";
-  import { ChevronRight, Ellipsis, ListFilter, MailPlus, MailWarning, Paperclip } from "@lucide/svelte";
+  import { ChevronRight, ListFilter, MailPlus, MailWarning } from "@lucide/svelte";
   import type { MailFolder } from "./folders";
-  import AttachmentChips from "./AttachmentChips.svelte";
   import MailEmptyState from "./MailEmptyState.svelte";
-  import MessageCategoryBadge from "./MessageCategoryBadge.svelte";
+  import MailListRow from "./MailListRow.svelte";
   import { navigateRows } from "./mail-list-keyboard";
-  import { senderColorClass } from "./sender-colors";
   import { categoryDefinitions, type CategoryDefinition } from "$lib/settings/categorization";
   import {
-    formatReceived,
     hasAttachments,
-    listCorrespondent,
-    sampleLabels,
-    senderInitials,
     type MessageEntry,
     type MessageGroup,
   } from "./types";
@@ -107,8 +96,6 @@
   let menuId = $state<string>();
   let menuOrigin: HTMLElement | null = null;
   let list: HTMLElement;
-  // A native checkbox change event does not include modifier keys.
-  let shiftSelectPending = false;
   $effect.pre(() => {
     const entries = navigationEntries;
     const active = document.activeElement;
@@ -211,70 +198,20 @@
   {/each}
 {/snippet}
 
-{#snippet senderAvatar(message: MessageEntry["message"], size: "sm" | "default" = "sm")}
-  {@const correspondent = listCorrespondent(message, emptyFolder.id)}
-  {#if uiSettings.mailListAvatars === "always" || (uiSettings.mailListAvatars === "photos" && senderPhotos[message.id])}
-    <Avatar.Root {size} class={["shrink-0", size === "sm" ? "size-5" : "size-8"]} aria-hidden="true">
-      {#if senderPhotos[message.id]}
-        <Avatar.Image src={senderPhotos[message.id]!} alt="" />
-      {/if}
-      {#if uiSettings.mailListAvatars === "always"}
-        <Avatar.Fallback class={[size === "sm" ? "text-[9px]" : "text-xs", senderColorClass(correspondent.label, correspondent.email)]}>
-          {senderInitials(correspondent.label)}
-        </Avatar.Fallback>
-      {/if}
-    </Avatar.Root>
-  {/if}
-{/snippet}
-
-{#snippet senderField(
-  message: MessageEntry["message"],
-  size: "sm" | "default" = "sm",
-  wrapperClass = "",
-)}
-  {@const correspondent = listCorrespondent(message, emptyFolder.id)}
-  {#if visibleFields.includes("sender")}
-    <span class={["inline-flex min-w-0 items-center gap-1.5", wrapperClass]}>
-      {@render senderAvatar(message, size)}
-      <span class="min-w-0 flex-1 truncate" title={correspondent.label}>{correspondent.label}</span>
-    </span>
-  {/if}
-{/snippet}
-
-{#snippet messageMeta(message: MessageEntry["message"])}
-  {#if visibleFields.includes("attachments") && hasAttachments(message)}
-    <span title="Has attachments" class="inline-flex shrink-0 text-muted-foreground">
-      <Paperclip size={13} aria-hidden="true" /><span class="sr-only">Has attachments</span>
-    </span>
-  {/if}
-  {#if uiSettings.mailListLabels.checked}
-    <MessageCategoryBadge category={message.category} {categories} />
-  {/if}
-  {#if uiSettings.mailListLabels.checked && message.label}
-    <Badge variant="secondary" class={sampleLabels[message.label]}>{message.label}</Badge>
-  {/if}
-{/snippet}
-
-{#snippet attachmentChips(message: MessageEntry["message"])}
-  {#if visibleFields.includes("attachments") && hasAttachments(message)}
-    {#key JSON.stringify([message.mailboxId, message.id])}
-      <AttachmentChips mailboxId={message.mailboxId ?? mailboxId} messageId={message.id} draft={emptyFolder.id === "drafts"} names={message.attachments} />
-    {/key}
-  {/if}
-{/snippet}
-
 {#snippet messageRows(items: MessageEntry[], label: string)}
-  {@const comfortable = uiSettings.mailListDensity === "comfortable"}
-  {@const junkText = emptyFolder.id === "spam" ? "text-[#8e692f] dark:text-[#c8a265]" : ""}
   <ul aria-label={label} class="py-1">
     {#each items as { message, index } (message.id)}
-      {@const preview = message.preview?.trim() ?? ""}
-      {@const showSnippet = uiSettings.mailListSnippets.checked}
-      {@const expandedAttachments = uiSettings.mailListDensity !== "compact" &&
-        visibleFields.includes("attachments") && hasAttachments(message)}
       {@const tabIndex = tabStopId === message.id ? 0 : -1}
+      {@const comfortable = uiSettings.mailListDensity === "comfortable"}
+      {@const expandedAttachments =
+        uiSettings.mailListDensity !== "compact"
+        && visibleFields.includes("attachments")
+        && hasAttachments(message)}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <li id={`message-${index}`} data-message-id={message.id} animate:flip={{ duration: prefersReducedMotion.current ? 0 : 160 }}
+      <li
+        id={`message-${index}`}
+        data-message-id={message.id}
+        animate:flip={{ duration: prefersReducedMotion.current ? 0 : 160 }}
         oncontextmenu={(event) => {
           if (!rowMenu) return;
           event.preventDefault();
@@ -290,134 +227,37 @@
             comfortable ? (expandedAttachments ? "min-h-[84px]" : "min-h-14") :
             expandedAttachments ? "min-h-20" : "min-h-10",
           { "bg-muted": (selectable && isChecked(message.id)) || focusedMessageId === message.id },
-        ]}>
-        {#if selectable}
-          <span class={["relative size-4 shrink-0 pointer-fine:opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-checked:opacity-100", comfortable ? "mt-2.5" : expandedAttachments && "mt-0.5"]}>
-            <input
-              type="checkbox"
-              tabindex={tabIndex}
-              class="peer block size-4 appearance-none rounded-[4px] border border-input checked:border-primary checked:bg-primary focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-ring/50 dark:bg-input/30 dark:checked:bg-primary forced-colors:appearance-auto"
-              aria-label={`Select ${message.subject}`}
-              checked={isChecked(message.id)}
-              onfocus={() => { lastFocusedId = message.id; }}
-              onpointerdown={(event) => {
-                shiftSelectPending = event.shiftKey;
-              }}
-              onchange={(event) => {
-                const extend = shiftSelectPending;
-                shiftSelectPending = false;
-                oncheckedchange(message.id, event.currentTarget.checked, extend);
-              }}
-              onkeydown={(event) => {
-                if (event.shiftKey && event.key === " ") {
-                  event.preventDefault();
-                  if (!event.repeat) oncheckedchange(message.id, !isChecked(message.id), true);
-                } else {
-                  rowKeydown(event, message.id);
-                }
-              }}
-            />
-            <CheckIcon aria-hidden="true" class="pointer-events-none absolute inset-px hidden size-3.5 text-primary-foreground peer-checked:block forced-colors:peer-checked:hidden" />
-          </span>
-        {/if}
-        {#if comfortable}
-          <button id={`open-message-${index}`} type="button" data-message-row tabindex={tabIndex} onfocus={() => { lastFocusedId = message.id; }} aria-current={focusedMessageId === message.id ? "true" : undefined} aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 items-start gap-3 rounded text-left focus-visible:outline-2" onkeydown={(event) => rowKeydown(event, message.id)} onclick={(event) => openRow(event, index)}>
-            <span class={["mt-3 size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
-            {#if message.unread}<span class="sr-only">Unread</span>{/if}
-            {#if visibleFields.includes("sender")}
-              {@render senderAvatar(message, "default")}
-            {/if}
-            <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span class="flex min-w-0 items-center gap-2">
-                {#if visibleFields.includes("sender")}
-                  {@const correspondent = listCorrespondent(message, emptyFolder.id)}
-                  <span
-                    class={[
-                      "min-w-0 truncate",
-                      showSnippet ? "max-w-[40%] shrink-0" : "flex-1",
-                      junkText,
-                      { "font-medium": message.unread },
-                    ]}
-                    title={correspondent.label}
-                  >{correspondent.label}</span>
-                {/if}
-                {#if showSnippet}
-                  <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>{message.subject}</span>
-                {/if}
-                {@render messageMeta(message)}
-              </span>
-              <span class={["flex min-w-0 items-baseline gap-2", showSnippet && "text-xs text-muted-foreground"]}>
-                <span class={["min-w-0 flex-1 truncate", junkText]}>
-                  {#if showSnippet}
-                    {#if preview}
-                      {preview}
-                    {:else}
-                      &nbsp;
-                    {/if}
-                  {:else}
-                    <span class={[{ "font-medium": message.unread }]}>{message.subject}</span>
-                  {/if}
-                </span>
-                {#if visibleFields.includes("time")}
-                  <span class="shrink-0 tabular-nums">{formatReceived(message.receivedAt, timeZonePreference.timeZone)}</span>
-                {/if}
-              </span>
-              {#if expandedAttachments}
-                <span class="mt-2 flex min-w-0 items-start gap-2">
-                  {#if showSnippet && visibleFields.includes("sender")}
-                    <span class={["invisible max-w-[40%] shrink-0 truncate", { "font-medium": message.unread }]} aria-hidden="true">{listCorrespondent(message, emptyFolder.id).label}</span>
-                  {/if}
-                  <span class="min-w-0 flex-1">{@render attachmentChips(message)}</span>
-                </span>
-              {/if}
-            </span>
-          </button>
-        {:else}
-          <button id={`open-message-${index}`} type="button" data-message-row tabindex={tabIndex} onfocus={() => { lastFocusedId = message.id; }} aria-current={focusedMessageId === message.id ? "true" : undefined} aria-describedby={keyboardHelpId} class="flex min-w-0 flex-1 flex-col rounded text-left focus-visible:outline-2" onkeydown={(event) => rowKeydown(event, message.id)} onclick={(event) => openRow(event, index)}>
-            <span class="flex w-full min-w-0 items-center gap-2">
-              <span class={["size-1.5 shrink-0 rounded-full", { "bg-primary": message.unread }]} aria-hidden="true"></span>
-              {#if message.unread}<span class="sr-only">Unread</span>{/if}
-              {@render senderField(message, "sm", `hidden min-w-0 flex-[0_1_20%] max-w-60 sm:inline-flex ${junkText || "text-muted-foreground"}`)}
-              <span class={["min-w-0 flex-1 truncate", junkText, { "font-medium": message.unread }]}>
-                {message.subject}
-                {#if uiSettings.mailListSnippets.checked && preview}
-                  <span class={junkText || "font-normal text-muted-foreground"}> - {preview}</span>
-                {/if}
-              </span>
-              {@render messageMeta(message)}
-              {#if visibleFields.includes("time")}<span class="w-16 shrink-0 text-right text-xs text-muted-foreground">{formatReceived(message.receivedAt, timeZonePreference.timeZone)}</span>{/if}
-            </span>
-            {#if expandedAttachments}
-              <span class="mt-2 flex w-full min-w-0 items-start gap-2">
-                <span class="w-1.5 shrink-0" aria-hidden="true"></span>
-                {#if visibleFields.includes("sender")}
-                  <span class="hidden flex-[0_1_20%] max-w-60 sm:inline-block" aria-hidden="true"></span>
-                {/if}
-                <span class="min-w-0 flex-1">{@render attachmentChips(message)}</span>
-              </span>
-            {/if}
-          </button>
-        {/if}
-        {#if rowMenu}
-          <DropdownMenu.Root bind:open={() => menuId === message.id, (open) => {
+        ]}
+      >
+        <MailListRow
+          {message}
+          {index}
+          {visibleFields}
+          focused={focusedMessageId === message.id}
+          {tabIndex}
+          senderPhoto={senderPhotos[message.id] ?? null}
+          {selectable}
+          checked={isChecked(message.id)}
+          {emptyFolder}
+          {mailboxId}
+          {categories}
+          {keyboardHelpId}
+          menuOpen={menuId === message.id}
+          {rowMenu}
+          onRowFocus={(id) => { lastFocusedId = id; }}
+          onCheckedChange={oncheckedchange}
+          onMenuOpenChange={(open) => {
             if (open) {
               menuOrigin = null;
               menuId = message.id;
+            } else if (menuId === message.id) {
+              menuId = undefined;
             }
-            else if (menuId === message.id) menuId = undefined;
-          }}>
-            <DropdownMenu.Trigger
-              data-row-actions
-              tabindex={tabIndex}
-              aria-label={`Actions for ${message.subject}`}
-              class={["flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-muted focus-visible:outline-2 pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 data-[state=open]:opacity-100", !comfortable && expandedAttachments && "self-center"]}
-              onfocus={() => { lastFocusedId = message.id; }}
-            ><Ellipsis size={16} aria-hidden="true" /></DropdownMenu.Trigger>
-            <DropdownMenu.Content class="w-52" onCloseAutoFocus={(event) => restoreMenuFocus(event, message.id)}>
-              {@render rowMenu({ message, index })}
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
-        {/if}
+          }}
+          onRowKeydown={rowKeydown}
+          onOpen={openRow}
+          onMenuCloseAutoFocus={restoreMenuFocus}
+        />
       </li>
     {/each}
   </ul>

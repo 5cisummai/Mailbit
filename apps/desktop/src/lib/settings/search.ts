@@ -41,6 +41,7 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
   { id: "mark-read", section: "reading", title: "Mark as read", keywords: "opening message manual" },
   { id: "remote-images", section: "privacy", title: "Remote images in messages", keywords: "block proxy tracking" },
   { id: "sender-photos", section: "privacy", title: "Sender photos", keywords: "google microsoft contacts directory avatars" },
+  { id: "agent", section: "smart-features", title: "Agent", keywords: "ai assistant chat disable enable mailbox tasks" },
   { id: "categorization", section: "smart-features", title: "Smart categorization", keywords: "ai classifier categories mailbox enable stop" },
   { id: "profile-time-zone", section: "account", title: "Time zone", keywords: "profile inbox dates today auto device" },
   { id: "mailboxes", section: "account", title: "Mailboxes", keywords: "provider permissions access accounts" },
