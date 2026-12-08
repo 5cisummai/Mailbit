@@ -370,7 +370,7 @@ administrative credentials outside app builds and capture runtimes.
 ## Semantic mail search
 
 The database needs pgvector 0.7 or later before running migrations. Local
-Compose and the integration runner use the pgvector PostgreSQL 16 image.
+Compose and the integration runner use the pgvector PostgreSQL 18 image.
 Provision the extension on the deployment database before deploying the schema
 change.
 

@@ -18,7 +18,7 @@ docker run --detach --rm \
   --env POSTGRES_USER=postgres \
   --env POSTGRES_PASSWORD=postgres \
   --publish 127.0.0.1::5432 \
-  pgvector/pgvector:pg16 >/dev/null
+  pgvector/pgvector:pg18 >/dev/null
 
 port="$(docker port "$container" 5432/tcp | sed 's/.*://')"
 export DATABASE_URL="postgres://postgres:postgres@127.0.0.1:${port}/mailbit_test"
