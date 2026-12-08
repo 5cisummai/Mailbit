@@ -20,7 +20,7 @@
 
 </script>
 
-<div class="whitespace-pre-wrap break-words leading-7" style:font-size={`${14 * textScale}px`}>
+<div class="whitespace-pre-wrap break-words leading-7" style:font-size={`${16 * textScale}px`}>
   {#each quoteBlocks(text) as block}
     {#if block.quoted}
       <blockquote class="border-l-2 border-primary/35 pl-3 text-muted-foreground">{@render linkedText(block.lines.join("\n"))}</blockquote>
