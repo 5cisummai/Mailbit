@@ -26,6 +26,7 @@
   import { invoke, isTauri } from "@tauri-apps/api/core";
   import { onMount, tick } from "svelte";
   import RichComposeBody from "./RichComposeBody.svelte";
+  import RecipientField from "./RecipientField.svelte";
   import { Link, List, ListOrdered, Paperclip, Pencil, Quote, Send, X } from "@lucide/svelte";
   import { attachmentsPath, fetchAttachment, messageAttachments } from "$lib/mail-attachments";
   import { getSessionToken, request } from "$lib/api";
@@ -35,6 +36,7 @@
   import * as Select from "$lib/components/ui/select";
   import { Textarea } from "$lib/components/ui/textarea";
   import { parseRecipients, validateCompose } from "./compose";
+  import type { Correspondent } from "./correspondent-index";
   import { queueSend } from "./undo-send";
   import { playSendSound } from "./send-feedback";
   import { desktopUpdates } from "$lib/desktop-updates.svelte";
@@ -44,6 +46,7 @@
     canSend = false,
     fromLabel = "",
     fromOptions = [],
+    correspondents = [],
     onfromchange,
     initialTo = "",
     initialCc = "",
@@ -63,6 +66,7 @@
     canSend?: boolean;
     fromLabel?: string;
     fromOptions?: { id: string; email: string }[];
+    correspondents?: Correspondent[];
     onfromchange?: (id: string, fields: DraftFields) => void;
     initialTo?: string;
     initialCc?: string;
@@ -116,14 +120,14 @@
   }
 
   const recipientFields = ["to", "cc", "bcc"] as const;
-  type RecipientField = (typeof recipientFields)[number];
+  type RecipientKey = (typeof recipientFields)[number];
 
   function composeFields(): DraftFields {
     return { to, cc: copies.cc, bcc: copies.bcc, subject, body, html };
   }
 
   function parseAddressFields() {
-    const addresses = { to: [], cc: [], bcc: [] } as Record<RecipientField, string[]>;
+    const addresses = { to: [], cc: [], bcc: [] } as Record<RecipientKey, string[]>;
     for (const field of recipientFields) {
       const value = field === "to" ? to : copies[field];
       if (!parseRecipients(value).length) continue;
@@ -137,7 +141,7 @@
     return { ok: true as const, addresses };
   }
 
-  function messageContent(content: DraftFields, addresses: Record<RecipientField, string[]>) {
+  function messageContent(content: DraftFields, addresses: Record<RecipientKey, string[]>) {
     return {
       subject: content.subject, body: content.body, html: content.html, to: addresses.to,
       ...(supportsCcBcc ? { cc: addresses.cc, bcc: addresses.bcc } : {}),
@@ -153,7 +157,7 @@
     for (const file of retained) payload.append("retain", file.id);
     return payload;
   }
-  let errorField = $state<RecipientField | "subject" | "body" | null>(null);
+  let errorField = $state<RecipientKey | "subject" | "body" | null>(null);
   let subjectInput: HTMLInputElement | null = $state(null);
   let toInput: HTMLInputElement | null = $state(null);
   let bodyInput: HTMLTextAreaElement | null = $state(null);
@@ -500,9 +504,9 @@
             </div>
           {/if}
         </div>
-        <div class="grid gap-2 text-sm">
+        <div class="grid gap-1 text-sm">
           {#if fromLabel || fromOptions.length}
-            <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
+            <div class="grid min-h-8 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
               <span class="text-muted-foreground">From:</span>
               {#if onfromchange && fromOptions.some((option) => option.id !== mailboxId) && ready && !session.id && !files.length && !forwardMessageId}
                 <Select.Root type="single" value={mailboxId} onValueChange={(id) => {
@@ -511,7 +515,7 @@
                   sessions.delete(key);
                   onfromchange?.(id, composeFields());
                 }}>
-                  <Select.Trigger size="sm" aria-label="From address" class="w-fit max-w-full">
+                  <Select.Trigger size="sm" aria-label="From address" class="h-8 w-fit max-w-full border-0 bg-transparent px-0 shadow-none dark:bg-transparent">
                     <span class="truncate">{fromLabel || "Choose an address"}</span>
                   </Select.Trigger>
                   <Select.Content>
@@ -521,37 +525,48 @@
                   </Select.Content>
                 </Select.Root>
               {:else}
-                <span class="min-w-0 break-all">{fromLabel}</span>
+                <span class="flex min-h-8 min-w-0 items-center break-all">{fromLabel}</span>
               {/if}
             </div>
           {/if}
-          <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
+          <div class="grid min-h-8 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
             <label class="text-muted-foreground" for="compose-to">To:</label>
-            <Input
+            <RecipientField
               id="compose-to"
-              bind:ref={toInput}
               bind:value={to}
-              class={`${fieldClass} h-8 px-0`}
-              type="text"
-              autocomplete="off"
-              spellcheck={false}
+              bind:inputRef={toInput}
+              {correspondents}
               placeholder="name@example.com, another@example.com"
-              aria-invalid={errorField === "to"}
-              aria-describedby={errorField === "to" ? "compose-error" : undefined}
               disabled={fieldsDisabled}
+              invalid={errorField === "to"}
+              describedBy={errorField === "to" ? "compose-error" : undefined}
             />
           </div>
           {#if supportsCcBcc}
-            {#each [{ field: "cc", label: "Cc" }, { field: "bcc", label: "Bcc" }] as { field, label } (field)}
-              {@const key = field as "cc" | "bcc"}
-              <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
-                <label class="text-muted-foreground" for={`compose-${key}`}>{label}:</label>
-                <Input id={`compose-${key}`} bind:value={copies[key]} class={`${fieldClass} h-8 px-0`}
-                  type="text" autocomplete="off" spellcheck={false} disabled={fieldsDisabled}
-                  placeholder="name@example.com" aria-invalid={errorField === key}
-                  aria-describedby={errorField === key ? "compose-error" : undefined} />
-              </div>
-            {/each}
+            <div class="grid min-h-8 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
+              <label class="text-muted-foreground" for="compose-cc">Cc:</label>
+              <RecipientField
+                id="compose-cc"
+                bind:value={copies.cc}
+                {correspondents}
+                placeholder="name@example.com"
+                disabled={fieldsDisabled}
+                invalid={errorField === "cc"}
+                describedBy={errorField === "cc" ? "compose-error" : undefined}
+              />
+            </div>
+            <div class="grid min-h-8 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2">
+              <label class="text-muted-foreground" for="compose-bcc">Bcc:</label>
+              <RecipientField
+                id="compose-bcc"
+                bind:value={copies.bcc}
+                {correspondents}
+                placeholder="name@example.com"
+                disabled={fieldsDisabled}
+                invalid={errorField === "bcc"}
+                describedBy={errorField === "bcc" ? "compose-error" : undefined}
+              />
+            </div>
           {/if}
         </div>
         {#if files.length || retained.length}

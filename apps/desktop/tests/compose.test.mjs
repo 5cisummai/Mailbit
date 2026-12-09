@@ -5,11 +5,15 @@ import {
   buildReplyDraft,
   emailPattern,
   extractEmail,
+  parseAddressToken,
   parseRecipients,
   prefixedSubject,
   replyAddress,
+  serializeRecipientChips,
+  splitRecipientValue,
   validateCompose,
 } from "../src/lib/components/mail/compose.ts";
+import { buildCorrespondentIndex, filterCorrespondents } from "../src/lib/components/mail/correspondent-index.ts";
 
 const message = {
   id: "1",
@@ -112,4 +116,46 @@ test("validateCompose rejects invalid drafts", () => {
   assert.match(invalid({ subject: "line\nbreak" }), /control/i);
   assert.match(invalid({ subject: "tab\there" }), /control/i);
   assert.match(invalid({ body: "b".repeat(100_001) }), /100,000/);
+});
+
+test("parseAddressToken and splitRecipientValue keep confirmed chips separate from draft text", () => {
+  assert.deepEqual(parseAddressToken("Ann <a@x.com>"), { name: "Ann", email: "a@x.com" });
+  assert.equal(parseAddressToken("not-an-email"), null);
+  assert.deepEqual(splitRecipientValue("Ann <a@x.com>, bob"), {
+    chips: [{ name: "Ann", email: "a@x.com" }],
+    draft: "bob",
+  });
+  assert.equal(serializeRecipientChips([{ name: "Ann", email: "a@x.com" }], "bob"), "Ann <a@x.com>, bob");
+  assert.equal(serializeRecipientChips([{ email: "a@x.com" }]), "a@x.com");
+});
+
+test("buildCorrespondentIndex ranks loaded message people and filterCorrespondents matches", () => {
+  const people = buildCorrespondentIndex([
+    {
+      ...message,
+      sender: "Ann",
+      senderEmail: "ann@example.com",
+      to: ["me@example.com"],
+      cc: ["cc@example.com"],
+      replyTo: ["reply@example.com"],
+      receivedAt: new Date("2026-01-02T00:00:00Z"),
+    },
+    {
+      ...message,
+      id: "2",
+      sender: "Ann Example <ann@example.com>",
+      senderEmail: "ann@example.com",
+      to: undefined,
+      cc: undefined,
+      replyTo: undefined,
+      receivedAt: new Date("2026-01-03T00:00:00Z"),
+    },
+  ], ["me@example.com"]);
+  assert.deepEqual(people.map(({ email, name, count }) => ({ email, name, count })), [
+    { email: "ann@example.com", name: "Ann Example", count: 2 },
+    { email: "cc@example.com", name: undefined, count: 1 },
+    { email: "reply@example.com", name: undefined, count: 1 },
+  ]);
+  assert.deepEqual(filterCorrespondents(people, "ann").map((person) => person.email), ["ann@example.com"]);
+  assert.deepEqual(filterCorrespondents(people, "cc", ["cc@example.com"]), []);
 });

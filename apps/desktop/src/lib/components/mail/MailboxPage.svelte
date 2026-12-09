@@ -34,6 +34,7 @@
   import { openReaderWindow } from "./reader-window";
   import { CloudDownload, ExternalLink } from "@lucide/svelte";
   import ComposeView, { flushDraftSaves } from "./ComposeView.svelte";
+  import { buildCorrespondentIndex } from "./correspondent-index";
   import { desktopUpdates, downloadDesktopUpdate, restartToUpdate } from "$lib/desktop-updates.svelte";
   import AiFilterDialog from "./AiFilterDialog.svelte";
   import { setInboxBadge } from "$lib/inbox-activity";
@@ -1692,6 +1693,10 @@
   const composeSenders = $derived(mailboxes.flatMap((mailbox) =>
     mailbox.connected && mailbox.canSend && mailbox.email ? [{ id: mailbox.id, email: mailbox.email }] : [],
   ));
+  const composeCorrespondents = $derived(buildCorrespondentIndex(
+    messages,
+    composeSenders.map((sender) => sender.email),
+  ));
   let composeDraft = $state<ComposeDraftState>({
     key: "compose", to: "", subject: "", body: "",
   });
@@ -2175,6 +2180,7 @@
         {canSend}
         canSave={canModify}
         fromLabel={selectedMailboxDetails?.email ?? user?.email ?? ""}
+        correspondents={composeCorrespondents}
         draftId={id}
         slot={`draft:${id}`}
         ondiscard={closeMessage}
@@ -2492,6 +2498,7 @@
             forwardMessageId={composeDraft.forwardMessageId}
             fromLabel={sender?.email ?? ""}
             fromOptions={composeSenders}
+            correspondents={composeCorrespondents}
             onfromchange={(mailboxId, fields) => {
               composeDraft = { ...fields, mailboxId, key: crypto.randomUUID() };
             }}
