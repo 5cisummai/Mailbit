@@ -1,4 +1,4 @@
-export const RELEASE_REPO = '5cisummai/Mailbit-Releases';
+export const RELEASE_REPO = '5cisummai/Mailbit';
 export const RELEASES_PAGE = `https://github.com/${RELEASE_REPO}/releases/latest`;
 
 export const downloadOptions = [

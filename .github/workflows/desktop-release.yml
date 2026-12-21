@@ -11,14 +11,11 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: desktop-release-${{ github.ref_name }}
   cancel-in-progress: false
-
-env:
-  MAILBIT_RELEASE_REPO: ${{ vars.MAILBIT_RELEASE_REPO }}
 
 jobs:
   unsigned-macos:
@@ -65,17 +62,18 @@ jobs:
       - name: Upload to a separate test draft
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           DMG_PATH: ${{ steps.dmg.outputs.path }}
         run: |
           set -euo pipefail
-          if [[ "$(gh repo view "$MAILBIT_RELEASE_REPO" --json visibility --jq .visibility)" != PUBLIC ]]; then
-            echo "::error::MAILBIT_RELEASE_REPO must be public."
+          if [[ "$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)" != PUBLIC ]]; then
+            echo "::error::$GITHUB_REPOSITORY must be public."
             exit 1
           fi
           tag="${GITHUB_REF_NAME}-unsigned-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$tag" "$DMG_PATH" --repo "$MAILBIT_RELEASE_REPO" \
+          gh release create "$tag" "$DMG_PATH" --repo "$GITHUB_REPOSITORY" \
             --draft --prerelease --latest=false \
+            --target "$GITHUB_SHA" \
             --title "Mailbit ${GITHUB_REF_NAME#app-} (unsigned macOS test build)" \
             --notes "For testing only. No Apple Developer ID signature, notarization, or updater assets."
           echo "Uploaded the universal DMG to the separate draft \`$tag\`." >> "$GITHUB_STEP_SUMMARY"
@@ -106,7 +104,7 @@ jobs:
           missing=0
           for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
             if [[ -z "${!name-}" ]]; then
-              echo "::error::Set $name in the source repository's Actions settings."
+              echo "::error::Set $name in the repository's Actions settings."
               missing=1
             fi
           done
@@ -115,18 +113,19 @@ jobs:
       - name: Open draft release
         id: release
         env:
-          GH_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ "$(gh repo view "$MAILBIT_RELEASE_REPO" --json visibility --jq .visibility)" != PUBLIC ]]; then
-            echo "MAILBIT_RELEASE_REPO must be public." >&2
+          if [[ "$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)" != PUBLIC ]]; then
+            echo "$GITHUB_REPOSITORY must be public." >&2
             exit 1
           fi
-          releases=$(gh api "repos/$MAILBIT_RELEASE_REPO/releases" --paginate \
+          releases=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
             --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | [.id, .draft] | @tsv")
           if [[ -z "$releases" ]]; then
-            release_id=$(gh api --method POST "repos/$MAILBIT_RELEASE_REPO/releases" \
-              -f tag_name="$GITHUB_REF_NAME" -f name="Mailbit ${GITHUB_REF_NAME#app-}" \
+            release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$GITHUB_REF_NAME" -f target_commitish="$GITHUB_SHA" \
+              -f name="Mailbit ${GITHUB_REF_NAME#app-}" \
               -f body="Download the installer for your platform." -F draft=true --jq .id)
           else
             release_id=$(awk '$2 == "true" { print $1 }' <<< "$releases")
@@ -176,17 +175,11 @@ jobs:
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
         run: bun scripts/configure-release.ts
-      - name: Resolve release repository
-        id: release-repo
-        shell: bash
-        run: |
-          echo "owner=${MAILBIT_RELEASE_REPO%%/*}" >> "$GITHUB_OUTPUT"
-          echo "repo=${MAILBIT_RELEASE_REPO#*/}" >> "$GITHUB_OUTPUT"
       - name: Build and upload signed assets
         id: bundle
         uses: tauri-apps/tauri-action@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -201,12 +194,12 @@ jobs:
           releaseId: ${{ needs.draft.outputs.release-id }}
           args: ${{ matrix.args }} --config src-tauri/tauri.release.generated.json
           updaterJsonPreferNsis: true
-          owner: ${{ steps.release-repo.outputs.owner }}
-          repo: ${{ steps.release-repo.outputs.repo }}
+          owner: ${{ github.repository_owner }}
+          repo: ${{ github.event.repository.name }}
       - name: Verify the macOS app and notarize the disk image
         if: runner.os == 'macOS'
         env:
-          GH_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           ARTIFACT_PATHS: ${{ steps.bundle.outputs.artifactPaths }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
@@ -238,7 +231,7 @@ jobs:
           xcrun stapler staple "$dmg"
           xcrun stapler validate "$dmg"
           spctl --assess --type open --context context:primary-signature --verbose "$dmg"
-          gh release upload "$GITHUB_REF_NAME" "$dmg" --repo "$MAILBIT_RELEASE_REPO" --clobber
+          gh release upload "$GITHUB_REF_NAME" "$dmg" --repo "$GITHUB_REPOSITORY" --clobber
 
   verify:
     needs: [draft, build]
@@ -246,15 +239,15 @@ jobs:
     steps:
       - name: Verify the draft updater manifest
         env:
-          GH_TOKEN: ${{ secrets.MAILBIT_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.draft.outputs.release-id }}
         run: |
           set -euo pipefail
-          gh api "repos/$MAILBIT_RELEASE_REPO/releases/$RELEASE_ID" > release.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > release.json
           jq -e '.draft and any(.assets[]; .name | endswith(".dmg"))' release.json >/dev/null
           asset_id=$(jq -er '.assets[] | select(.name == "latest.json") | .id' release.json)
           gh api -H 'Accept: application/octet-stream' \
-            "repos/$MAILBIT_RELEASE_REPO/releases/assets/$asset_id" > latest.json
+            "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > latest.json
           mkdir verified
           # Replace the action's API asset URLs with direct public download URLs.
           jq -e --slurpfile release release.json '
@@ -274,5 +267,5 @@ jobs:
                     .browser_download_url == $entry.url
                     and (.name | endswith(".app.tar.gz"))))
           ' verified/latest.json >/dev/null
-          gh release upload "$GITHUB_REF_NAME" verified/latest.json --repo "$MAILBIT_RELEASE_REPO" --clobber
+          gh release upload "$GITHUB_REF_NAME" verified/latest.json --repo "$GITHUB_REPOSITORY" --clobber
           echo "Verified the macOS feed. The release is ready for manual publication." >> "$GITHUB_STEP_SUMMARY"

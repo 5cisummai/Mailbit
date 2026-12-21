@@ -34,12 +34,12 @@ and release verification.
 2. Tag that commit as `app-v<version>` (for example, `app-v0.1.1`) and push the
    tag. This starts the signed **Desktop release** workflow.
 3. For production, wait for the signed build and updater checks to pass, then
-   manually publish the verified draft in the public downloads repository.
+   manually publish the verified draft in GitHub Releases.
 
 For an unsigned macOS test build, go to **Actions → Desktop release → Run
 workflow**, select the matching tag, and enable `unsigned_macos`. This mode
-requires the downloads repository, release token, and HTTPS API URL, but no
-Apple signing credentials or Tauri updater keys. Download the universal DMG
-from the separate draft prerelease. It has no updater feed, and Gatekeeper may
-block it. If Apple credentials are missing, the automatic signed run triggered
-by the tag can fail without blocking the manual unsigned run.
+requires the HTTPS API URL, but no Apple signing credentials or Tauri updater
+keys. Download the universal DMG from the separate draft prerelease. It has no
+updater feed, and Gatekeeper may block it. If Apple credentials are missing,
+the automatic signed run triggered by the tag can fail without blocking the
+manual unsigned run.
