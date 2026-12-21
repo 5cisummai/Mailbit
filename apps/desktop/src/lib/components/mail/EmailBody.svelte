@@ -18,7 +18,7 @@
     return `<!doctype html><html lang="en" style="overflow: hidden !important"><head>
     <meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; img-src blob:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
-    <style>:root { color-scheme: light dark; } body { margin: 0; font: 14px/1.6 system-ui, sans-serif; overflow-wrap: anywhere; zoom: ${textScale}; } h2:first-child { margin-top: 0; } a[role="link"] { color: #2563eb; text-decoration: underline; cursor: pointer; }</style>
+    <style>:root { color-scheme: light dark; } body { margin: 0; font: 16px/1.6 system-ui, sans-serif; overflow-wrap: anywhere; zoom: ${textScale}; } h2:first-child { margin-top: 0; } a[role="link"] { color: #2563eb; text-decoration: underline; cursor: pointer; }</style>
     </head><body data-mailbit-message style="display: flow-root !important"></body></html>`;
   }
 

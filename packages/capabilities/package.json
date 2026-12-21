@@ -1,0 +1,21 @@
+{
+  "name": "@mailbit/capabilities",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./global": "./global.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc --noEmit --strict --skipLibCheck --target esnext --module esnext --moduleResolution bundler checks/consumer.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "@types/bun": "^1.3.0"
+  }
+}

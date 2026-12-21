@@ -141,3 +141,57 @@ export const mailEmbeddingChunk = pgTable("mail_embedding_chunk", {
     foreignColumns: [mailEmbeddingJob.mailboxId, mailEmbeddingJob.messageId],
   }).onDelete("cascade"),
 ]);
+
+export const mailRule = pgTable("mail_rule", {
+  id: text().primaryKey(),
+  mailboxId: text("mailbox_id").notNull().references(() => account.id, { onDelete: "cascade" }),
+  config: jsonb().notNull(),
+  enabled: boolean().notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index("mail_rule_mailbox_idx").on(table.mailboxId)]);
+
+export const mailRuleRun = pgTable("mail_rule_run", {
+  ruleId: text("rule_id").notNull().references(() => mailRule.id, { onDelete: "cascade" }),
+  messageId: text("message_id").notNull(),
+  email: jsonb().notNull(),
+  status: text().notNull().default("pending"),
+  result: jsonb(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+}, (table) => [
+  primaryKey({ columns: [table.ruleId, table.messageId] }),
+  index("mail_rule_run_queue_idx").on(table.status, table.createdAt),
+]);
+
+export const agentConversation = pgTable("agent_conversation", {
+  id: text().primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  mailboxId: text("mailbox_id").references(() => account.id, { onDelete: "set null" }),
+  title: text().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index("agent_conversation_user_updated_idx").on(table.userId, table.updatedAt)]);
+
+export type AgentActivity = {
+  id: string;
+  action: "code" | "search" | "read" | "reasoning";
+  status: "running" | "done" | "error";
+  count?: number;
+  durationMs?: number;
+  summary?: string;
+  code?: string;
+  query?: string;
+  preview?: { subject: string; sender: string; receivedAt?: string; snippet?: string }[];
+  error?: string;
+};
+
+export const agentTurn = pgTable("agent_turn", {
+  id: text().primaryKey(),
+  conversationId: text("conversation_id").notNull().references(() => agentConversation.id, { onDelete: "cascade" }),
+  prompt: text().notNull(),
+  reply: text(),
+  status: text().$type<"pending" | "completed" | "failed">().notNull().default("pending"),
+  activity: jsonb().$type<AgentActivity[]>().notNull().default([]),
+  notes: jsonb().$type<string[]>().notNull().default([]),
+  durationMs: integer("duration_ms"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index("agent_turn_conversation_created_idx").on(table.conversationId, table.createdAt)]);

@@ -8,6 +8,7 @@
   import outlookIcon from "./outlook.svg";
   import { apiOrigin, getSessionToken, invalidateMailboxAccounts, request } from "$lib/api";
   import { Button } from "$lib/components/ui/button";
+  import * as Dialog from "$lib/components/ui/dialog";
   import * as Avatar from "$lib/components/ui/avatar";
   import * as Item from "$lib/components/ui/item";
   import * as Select from "$lib/components/ui/select";
@@ -38,6 +39,9 @@
   let authorizing = $state(false);
   let activeProvider = $state<Provider>();
   let activeMailboxId = $state<string>();
+  let mailboxToRemove = $state<Mailbox | null>(null);
+  let removing = $state(false);
+  let removalError = $state("");
   let checkingMailboxId = $state<string>();
   let checkError = $state<{ id: string; message: string }>();
   let authorization: AbortController | undefined;
@@ -45,6 +49,7 @@
   let authorizationMessage = $state("");
   let authorizationError = $state(false);
   let refreshGeneration = 0;
+  const busyWithMailbox = $derived(loading || authorizing || Boolean(checkingMailboxId) || removing);
 
   function openAuthorizationWindow() {
     if (isTauri()) {
@@ -61,7 +66,7 @@
   }
 
   async function authorize(provider: Provider, mailboxId?: string) {
-    if (authorizing) return;
+    if (busyWithMailbox) return;
     activeProvider = provider;
     activeMailboxId = mailboxId;
     authorizing = true;
@@ -97,7 +102,7 @@
   }
 
   async function checkMailbox(id: string) {
-    if (checkingMailboxId || loading || authorizing) return;
+    if (busyWithMailbox) return;
     checkingMailboxId = id;
     checkError = undefined;
     const token = getSessionToken();
@@ -112,6 +117,35 @@
       if (isCurrent()) checkError = { id, message: cause instanceof Error ? cause.message : "Could not check this mailbox. Try again." };
     } finally {
       if (isCurrent()) checkingMailboxId = undefined;
+    }
+  }
+
+  async function removeMailbox() {
+    if (!mailboxToRemove || busyWithMailbox) return;
+    const { id } = mailboxToRemove;
+    removing = true;
+    removalError = "";
+    try {
+      await request(`/v1/mailboxes/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        signal: AbortSignal.timeout(15_000),
+      });
+      invalidateMailboxAccounts();
+      if (lifetime.signal.aborted) return;
+      mailboxes = mailboxes.filter((mailbox) => mailbox.id !== id);
+      if (activeMailboxId === id) {
+        activeMailboxId = undefined;
+        activeProvider = undefined;
+        authorizationMessage = "";
+      }
+      if (checkError?.id === id) checkError = undefined;
+      mailboxToRemove = null;
+    } catch (cause) {
+      if (!lifetime.signal.aborted) {
+        removalError = cause instanceof Error ? cause.message : "Could not remove this mailbox. Try again.";
+      }
+    } finally {
+      removing = false;
     }
   }
 
@@ -204,7 +238,7 @@
 <section aria-labelledby="account-mailboxes-heading" class="flex flex-col gap-3">
   <div class="flex items-center justify-between gap-3">
     <h2 id="account-mailboxes-heading" class="text-sm font-medium text-muted-foreground">Mailboxes</h2>
-    <Button size="sm" variant="ghost" disabled={loading || authorizing || Boolean(checkingMailboxId)} onclick={() => refresh(true)}>
+    <Button size="sm" variant="ghost" disabled={busyWithMailbox} onclick={() => refresh(true)}>
       <RefreshCw class={loading ? "motion-safe:animate-spin" : ""} />{loading ? "Checking…" : "Check connections"}
     </Button>
   </div>
@@ -212,7 +246,7 @@
   {#if error}
     <div class="flex items-center justify-between gap-3 rounded-xl border border-destructive/25 bg-destructive/5 p-3">
       <p role="alert" class="text-sm text-destructive">{error}</p>
-      <Button size="sm" variant="outline" onclick={() => refresh(true)}>Retry</Button>
+      <Button size="sm" variant="outline" disabled={busyWithMailbox} onclick={() => refresh(true)}>Retry</Button>
     </div>
   {/if}
 
@@ -228,7 +262,7 @@
             <img src={provider.id === "google" ? gmailIcon : outlookIcon} alt="" class="size-5 shrink-0 object-contain" />
             <h3 class="text-sm font-semibold">{provider.name}</h3>
           </div>
-          <Button size="sm" variant="outline" disabled={loading || authorizing || Boolean(checkingMailboxId)}
+          <Button size="sm" variant="outline" disabled={busyWithMailbox}
             aria-label={`Add ${provider.name} mailbox`} onclick={() => authorize(provider.id)}>
             <Plus /> Add mailbox
           </Button>
@@ -254,11 +288,16 @@
                   </div>
                   <div class="flex flex-wrap gap-1">
                     {#if unavailable}
-                      <Button size="sm" variant="outline" disabled={loading || authorizing || Boolean(checkingMailboxId)} onclick={() => checkMailbox(mailbox.id)}>Retry connection</Button>
+                      <Button size="sm" variant="outline" disabled={busyWithMailbox} onclick={() => checkMailbox(mailbox.id)}>Retry connection</Button>
                     {/if}
-                    <Button size="sm" variant={needsReconnect || limited ? "outline" : "ghost"} disabled={loading || authorizing || Boolean(checkingMailboxId)}
+                    <Button size="sm" variant={needsReconnect || limited ? "outline" : "ghost"} disabled={busyWithMailbox}
                       aria-label={`${limited ? "Update access for" : "Reconnect"} ${mailbox.email || provider.name}`} onclick={() => authorize(provider.id, mailbox.id)}>
                       {limited ? "Update access" : "Reconnect"}
+                    </Button>
+                    <Button size="sm" variant="ghost" class="text-destructive" disabled={busyWithMailbox}
+                      aria-label={`Remove ${mailbox.email || provider.name} mailbox`}
+                      onclick={() => { removalError = ""; mailboxToRemove = mailbox; }}>
+                      Remove
                     </Button>
                   </div>
                 </div>
@@ -288,3 +327,22 @@
     {/each}
   {/if}
 </section>
+
+<Dialog.Root open={mailboxToRemove !== null} onOpenChange={(open) => { if (!open && !removing) mailboxToRemove = null; }}>
+  <Dialog.Content showCloseButton={!removing}>
+    <Dialog.Header>
+      <Dialog.Title>Remove mailbox?</Dialog.Title>
+      <Dialog.Description>
+        {#if mailboxToRemove?.email}<span class="break-all">{mailboxToRemove.email}</span> will be disconnected from Mailbit.{/if}
+        Your email stays with your provider. Mailbit clears this mailbox’s rules, categorization, and search index.
+      </Dialog.Description>
+    </Dialog.Header>
+    {#if removalError}<p role="alert" class="text-sm text-destructive">{removalError}</p>{/if}
+    <Dialog.Footer>
+      <Button variant="outline" disabled={removing} onclick={() => { mailboxToRemove = null; }}>Cancel</Button>
+      <Button variant="destructive" disabled={busyWithMailbox} onclick={removeMailbox}>
+        {removing ? "Removing…" : "Remove mailbox"}
+      </Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>

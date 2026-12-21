@@ -26,11 +26,14 @@
   import { ApiError, getSessionToken, hasSession, peekRequest, peekSenderPhoto, request, requestSenderPhoto, senderPhotoKeys, senderPhotoMaxAge, signOut } from "$lib/api";
   import { categoryDefinitions, type Taxonomy } from "$lib/settings/categorization";
   import MailList from "./MailList.svelte";
+  import MailListRow from "./MailListRow.svelte";
   import MailEmptyState from "./MailEmptyState.svelte";
   import MailViewer from "./MailViewer.svelte";
   import { openReaderWindow } from "./reader-window";
   import { CloudDownload, ExternalLink } from "@lucide/svelte";
   import ComposeView, { flushDraftSaves } from "./ComposeView.svelte";
+  import RulesView from "./RulesView.svelte";
+  import { buildCorrespondentIndex } from "./correspondent-index";
   import { desktopUpdates, downloadDesktopUpdate, restartToUpdate } from "$lib/desktop-updates.svelte";
   import AiFilterDialog from "./AiFilterDialog.svelte";
   import { setInboxBadge } from "$lib/inbox-activity";
@@ -58,7 +61,7 @@
   import * as Resizable from "$lib/components/ui/resizable";
   import * as Sidebar from "$lib/components/ui/sidebar";
   import { desktopSidebarContentClass, desktopSidebarLabelClass, desktopSidebarRowClass, desktopSidebarWidth } from "$lib/components/ui/sidebar/desktop-sidebar";
-  import { Inbox, Send, FileText, Archive, Search, Mail, SquarePen, Star, Trash2, Navigation, Wand2, Clock, CircleAlert, Settings, ChevronLeft, ChevronRight, ChevronsUpDown, LogOut, ListFilter, Ellipsis, SlidersHorizontal, MailOpen, List, Layers, Mails, ArrowDownWideNarrow, ArrowUpNarrowWide, UserRound, Type, RotateCcw, RefreshCw, Columns2, PanelTop, Paperclip, ArrowLeft, ArrowUp, ArrowDown, Keyboard } from "@lucide/svelte";
+  import { Inbox, Send, FileText, Archive, Search, Mail, SquarePen, Star, Trash2, Wand2, Clock, CircleAlert, Settings, ChevronLeft, ChevronRight, ChevronsUpDown, LogOut, ListFilter, Ellipsis, SlidersHorizontal, MailOpen, List, Layers, Mails, ArrowDownWideNarrow, ArrowUpNarrowWide, UserRound, Type, RotateCcw, RefreshCw, Columns2, PanelTop, Paperclip, ArrowLeft, ArrowUp, ArrowDown, Keyboard, ListChecks } from "@lucide/svelte";
 
   const refreshInBackground = isTauri() && /Macintosh/i.test(navigator.userAgent);
   let { folder: routeFolder }: { folder: MailFolderId } = $props();
@@ -1480,12 +1483,27 @@
 
   const searchStatus = $derived(
     !selectedMailbox ? "Select a mailbox to search."
-      : mailSearch.trim().length < 2 ? "Enter at least two characters to search this mailbox."
+      : mailSearch.trim().length < 2 ? ""
       : mailboxSearchPending ? "Searching mailbox…"
       : mailboxSearchError || (mailboxSearchResults.length ? "" : "No matching emails."),
   );
 
-  function openSearchResult(message: ApiMessage) {
+  const searchSuggestions = $derived.by(() => {
+    if (!selectedMailbox || mailSearch.trim().length >= 2) return [] as Message[];
+    const priorityIds = activeCategories
+      .filter(({ id }) => id !== "uncategorized" && id !== "done")
+      .slice(0, Math.max(1, Math.ceil(activeCategories.length / 2)))
+      .map(({ id }) => id);
+    const priority = new Set(priorityIds);
+    const candidates = priority.size
+      ? messages.filter((message) => priority.has(message.category ?? ""))
+      : messages;
+    return [...candidates]
+      .sort((a, b) => +b.receivedAt - +a.receivedAt)
+      .slice(0, 8);
+  });
+
+  function openSearchResult(message: Pick<Message, "id">) {
     const mailbox = selectedMailbox;
     if (!mailbox) return;
     if (isTauri()) void invoke("record_mail_feature", { feature: "search" }).catch(() => {});
@@ -1658,7 +1676,7 @@
   const actions = [
     { label: "Compose", icon: SquarePen },
     { label: "Search", icon: Search },
-    { label: "Agent", icon: Navigation },
+    { label: "Rules", icon: ListChecks },
   ];
   const primaryFolders = [{ label: "Starred", icon: Star }, { label: "Archive", icon: Archive }];
   const secondaryFolders = [
@@ -1673,6 +1691,10 @@
   type ComposeDraftState = { key: string; to: string; cc?: string; bcc?: string; subject: string; body: string; html?: string; draftId?: string; mailboxId?: string; forwardMessageId?: string };
   const composeSenders = $derived(mailboxes.flatMap((mailbox) =>
     mailbox.connected && mailbox.canSend && mailbox.email ? [{ id: mailbox.id, email: mailbox.email }] : [],
+  ));
+  const composeCorrespondents = $derived(buildCorrespondentIndex(
+    messages,
+    composeSenders.map((sender) => sender.email),
   ));
   let composeDraft = $state<ComposeDraftState>({
     key: "compose", to: "", subject: "", body: "",
@@ -2150,6 +2172,7 @@
         {canSend}
         canSave={canModify}
         fromLabel={selectedMailboxDetails?.email ?? user?.email ?? ""}
+        correspondents={composeCorrespondents}
         draftId={id}
         slot={`draft:${id}`}
         ondiscard={closeMessage}
@@ -2467,6 +2490,7 @@
             forwardMessageId={composeDraft.forwardMessageId}
             fromLabel={sender?.email ?? ""}
             fromOptions={composeSenders}
+            correspondents={composeCorrespondents}
             onfromchange={(mailboxId, fields) => {
               composeDraft = { ...fields, mailboxId, key: crypto.randomUUID() };
             }}
@@ -2485,11 +2509,21 @@
           />
         {/key}
       </div>
+    {:else if selectedItem === "Rules"}
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+        {#key selectedMailbox}
+          <RulesView
+            mailboxId={selectedMailbox}
+            mailboxEmail={selectedMailboxDetails?.email}
+            canModify={canModify}
+          />
+        {/key}
+      </div>
     {:else}
       <MailEmptyState
         icon={actions.find((action) => action.label === selectedItem)?.icon ?? Mail}
         title={selectedItem}
-        description={selectedItem === "Agent" ? "Agent is not available yet. We’ll let you know when you can use it." : "This view isn’t available yet."}
+        description="This view isn’t available yet."
         class="min-h-0 flex-1"
         announce
       />
@@ -2598,12 +2632,40 @@
   </Dialog.Content>
 </Dialog.Root>
 
-{#snippet searchResult(message: ApiMessage)}
-  <Mail size={16} class="shrink-0 text-muted-foreground" />
-  <span class="min-w-0 flex-1">
-    <span class="block truncate">{message.subject}</span>
-    <span class="block truncate text-xs text-muted-foreground">{message.sender} · {message.preview}</span>
-  </span>
+{#snippet searchResultRow(message: Message, index: number, value: string)}
+  {@const comfortable = uiSettings.mailListDensity === "comfortable"}
+  {@const expandedAttachments =
+    uiSettings.mailListDensity !== "compact"
+    && visibleFields.includes("attachments")
+    && hasAttachments(message)}
+  <Command.Item
+    {value}
+    onSelect={() => openSearchResult(message)}
+    class="w-full items-stretch gap-0 p-0 [&>svg]:hidden data-selected:bg-muted"
+  >
+    <div
+      class={[
+        "group pointer-events-none flex w-full min-w-0 rounded-md px-3 text-sm hover:bg-muted/70",
+        comfortable ? "items-start gap-2.5 py-2.5" :
+          expandedAttachments ? "items-start gap-2 py-2" : "items-center gap-2",
+        uiSettings.mailListDensity === "compact" ? "min-h-8" :
+          comfortable ? (expandedAttachments ? "min-h-[84px]" : "min-h-14") :
+          expandedAttachments ? "min-h-20" : "min-h-10",
+      ]}
+    >
+      <MailListRow
+        {message}
+        {index}
+        {visibleFields}
+        interactive={false}
+        selectable={false}
+        emptyFolder={mailFolders.all}
+        mailboxId={selectedMailbox}
+        categories={activeCategories}
+        senderPhoto={photoEntries[photoKey(message)]?.photo ?? null}
+      />
+    </div>
+  </Command.Item>
 {/snippet}
 
 <Command.Dialog bind:open={searchOpen} onCloseAutoFocus={restoreSearchFocus} title="Search Mailbit"
@@ -2612,12 +2674,18 @@
   <Command.List class="min-h-44 max-h-[65vh] px-1 pb-2">
     {#if searchStatus}
       <p role="status" class="px-3 py-5 text-center text-sm text-muted-foreground">{searchStatus}</p>
+    {:else if mailSearch.trim().length < 2}
+      {#if searchSuggestions.length}
+        <Command.Group heading="Recent">
+          {#each searchSuggestions as message, index (message.id)}
+            {@render searchResultRow(message, index, `recent:${message.id}`)}
+          {/each}
+        </Command.Group>
+      {/if}
     {:else}
       <Command.Group heading="Mailbox results">
-        {#each mailboxSearchResults as message (message.id)}
-          <Command.Item value={message.id} onSelect={() => openSearchResult(message)}>
-            {@render searchResult(message)}
-          </Command.Item>
+        {#each mailboxSearchResults as message, index (message.id)}
+          {@render searchResultRow({ ...message, receivedAt: new Date(message.receivedAt) }, index, message.id)}
         {/each}
       </Command.Group>
     {/if}

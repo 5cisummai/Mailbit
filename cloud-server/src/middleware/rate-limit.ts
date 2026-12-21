@@ -58,6 +58,9 @@ export function createRateLimit(now = () => performance.now()) {
     } else if (!retry && path.endsWith("/categorization/propose") && c.req.method === "POST") {
       retry = consume(`proposal:${ip}`, 12, 4, time);
     }
+    if (!retry && path === "/v1/agent/chat" && c.req.method === "POST") {
+      retry = consume(`agent:${ip}`, 12, 4, time);
+    }
     if (!retry) return next();
 
     c.header("Retry-After", String(retry));

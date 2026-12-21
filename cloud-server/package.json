@@ -15,6 +15,7 @@
     "test:integration": "./scripts/test-integration.sh"
   },
   "dependencies": {
+    "@mailbit/capabilities": "file:../packages/capabilities",
     "@resvg/resvg-js": "^2.6.2",
     "ai": "^7.1.0",
     "better-auth": "^1.7.29",
@@ -25,8 +26,10 @@
     "js-tiktoken": "^1.0.21",
     "postgres": "^4.2.0",
     "posthog-node": "^6.6.0",
+    "quickjs-emscripten": "^0.32.0",
     "sanitize-html": "^2.18.2",
-    "stripe": "^23.2.0"
+    "stripe": "^23.2.0",
+    "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

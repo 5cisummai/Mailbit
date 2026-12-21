@@ -1,13 +1,17 @@
+import { createRule, disableRule, listRuleRuns, listRules } from "../../services/rule-jobs";
+import { ruleConfig } from "../../services/rule-runner";
+import { incomingSyncEnabled } from "../../services/categorization-sync";
 import { enqueueMailEmbeddings, semanticMailMatches } from "../../services/semantic-mail";
-import { sanitizeComposeHtml } from "../../services/compose-html";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { account } from "../../db/auth-schema";
+import { categorizationItem, categorizationMailbox, mailEmbeddingJob, mailRule } from "../../db/app-schema";
 import { db } from "../../db/client";
 import { accountReference, diagnostic, diagnosticError, errorKind } from "../../lib/diagnostics";
-import { MailError, validId, ownedMailbox, hasCapability, providerToken, inboxActivity, listAttachments, downloadAttachment, loadMessage, loadConversation, listMessages, searchMessages, listLabeledMessages, listLabels, changeMessage, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction, type OutgoingFile } from "../../services/mail";
+import { MailError, validId, ownedMailbox, isConnectedMailbox, hasCapability, providerToken, inboxActivity, listAttachments, downloadAttachment, loadMessage, loadConversation, listMessages, searchMessages, listLabeledMessages, listLabels, mutateMessage, createDraft, parseDraftContent, sendMessage, loadDraft, saveDraft, deleteDraft, parseMailFolder, type Mailbox, type MessageAction, type OutgoingFile } from "../../services/mail";
 import { mailboxDetails } from "../../services/mailbox-details";
+import { removePayloads } from "../../services/categorization-payloads";
 import { asMailbox } from "../../services/mailbox-oauth";
 import { googleSenderPhoto, microsoftSenderPhoto } from "../../services/sender-photo";
 import { applyTaxonomy, beginCategorization, categorizationApplySnapshot, categorizationStatus, categorySnapshot, categoryViews, deleteCategoryView, enqueue, setManualCategory, stopCategorization } from "../../services/categorization-jobs";
@@ -30,9 +34,7 @@ mailboxes.onError((error, c) => {
 });
 mailboxes.get("/", async (c) => {
   const rows = await db.select().from(account).where(eq(account.userId, c.get("session")!.user.id));
-  const supported = rows.map(asMailbox).filter((row): row is Mailbox =>
-    !!row && (row.separateGrant || !!row.mailboxEmail || hasCapability(row, "read") ||
-      hasCapability(row, "modify") || hasCapability(row, "send")));
+  const supported = rows.map(asMailbox).filter(isConnectedMailbox);
   return c.json({ mailboxes: await Promise.all(supported.map((row) => mailboxDetails(row, c.req.raw.headers))) });
 });
 mailboxes.get("/inbox-activity", async (c) => {
@@ -56,6 +58,58 @@ mailboxes.get("/compose-capabilities", (c) => c.json({ richText: true, ccBcc: tr
 mailboxes.get("/:mailboxId", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   return c.json({ mailbox: await mailboxDetails(row, c.req.raw.headers) });
+});
+mailboxes.delete("/:mailboxId", async (c) => {
+  const id = c.req.param("mailboxId");
+  const owner = and(eq(account.id, id), eq(account.userId, c.get("session")!.user.id));
+  const payloads = await db.transaction(async (tx) => {
+    const [accountRow] = await tx.select().from(account).where(owner).for("update");
+    const mailbox = asMailbox(accountRow);
+    if (!isConnectedMailbox(mailbox)) throw new MailError(404, "Mailbox not found.");
+
+    const queued = await tx.select({ id: categorizationItem.payloadId }).from(categorizationItem)
+      .where(eq(categorizationItem.mailboxId, id));
+    if (mailbox.separateGrant) {
+      await tx.delete(account).where(owner);
+    } else {
+      // Legacy mail grants share the OAuth identity Mailbit uses for sign-in.
+      await tx.update(account).set({
+        mailboxEmail: null, scope: null, accessToken: null, refreshToken: null,
+        accessTokenExpiresAt: null, refreshTokenExpiresAt: null,
+      }).where(owner);
+      await tx.delete(categorizationMailbox).where(eq(categorizationMailbox.mailboxId, id));
+      await tx.delete(mailEmbeddingJob).where(eq(mailEmbeddingJob.mailboxId, id));
+      await tx.delete(mailRule).where(eq(mailRule.mailboxId, id));
+    }
+    return queued;
+  });
+  await removePayloads(payloads.map(({ id }) => id));
+  return c.json({ removed: true });
+});
+mailboxes.get("/:mailboxId/rules", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  return c.json(await listRules(row.id));
+});
+mailboxes.post("/:mailboxId/rules", bodyLimit({ maxSize: 8192 }), async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  if (!incomingSyncEnabled() || !hasCapability(row, "read")) {
+    throw new MailError(403, "Enable incoming mail sync and grant mailbox access before adding rules.");
+  }
+  const config = ruleConfig.safeParse(await c.req.json().catch(() => null));
+  if (!config.success) return c.json({ message: "Invalid rule configuration." }, 400);
+  if (config.data.actions.some(({ kind }) => kind !== "email.categorize") && !hasCapability(row, "modify")) {
+    throw new MailError(403, "Reconnect this account to grant mailbox modification access.");
+  }
+  return c.json(await createRule(row.id, config.data), 201);
+});
+mailboxes.get("/:mailboxId/rules/:ruleId/runs", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  return c.json(await listRuleRuns(row.id, c.req.param("ruleId")));
+});
+mailboxes.delete("/:mailboxId/rules/:ruleId", async (c) => {
+  const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
+  await disableRule(row.id, c.req.param("ruleId"));
+  return c.body(null, 204);
 });
 mailboxes.get("/:mailboxId/categorization", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
@@ -318,8 +372,7 @@ mailboxes.patch("/:mailboxId/messages/:messageId", async (c) => {
   const context = { provider: row.providerId, account: accountReference(row.id), action };
   diagnostic("mailbox.action_started", context);
   try {
-    const token = await providerToken(row, c.req.raw.headers, "modify");
-    await changeMessage(row, token, id, action, { until: body.until, labelId: body.labelId });
+    await mutateMessage(row, c.req.raw.headers, id, action, { until: body.until, labelId: body.labelId });
   } catch (error) {
     diagnostic("mailbox.action_failed", {
       ...context,
@@ -395,27 +448,6 @@ mailboxes.post("/:mailboxId/messages/send", draftLimit, async (c) => {
   return c.body(null, 202);
 });
 
-function parseDraftContent(input: unknown, allowEmpty = false) {
-  const { to, cc, bcc, subject, body, html } = (input ?? {}) as Record<string, unknown>;
-  const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
-  const validRecipients = (addresses: unknown): addresses is string[] =>
-    Array.isArray(addresses) && addresses.length <= 25 &&
-    addresses.every((address) => typeof address === "string" && address.length <= 254 && !/\s/.test(address) && email.test(address));
-  if (!validRecipients(to) || (cc !== undefined && !validRecipients(cc)) || (bcc !== undefined && !validRecipients(bcc))) {
-    throw new MailError(400, "Provide valid To, Cc, and Bcc recipients.");
-  }
-  const count = to.length + (cc?.length ?? 0) + (bcc?.length ?? 0);
-  if ((!allowEmpty && count === 0) || count > 25 ||
-    typeof subject !== "string" || subject.length > 250 || /[\x00-\x1f]/.test(subject) ||
-    typeof body !== "string" || body.length > 100_000) {
-    throw new MailError(400, "Provide valid recipients, subject, and plain text body.");
-  }
-  if (html !== undefined && (typeof html !== "string" || html.length > 200_000)) {
-    throw new MailError(400, "The formatted message is too large or invalid.");
-  }
-  return { to, cc, bcc, subject, body, html: typeof html === "string" ? sanitizeComposeHtml(html) : undefined };
-}
-
 mailboxes.get("/:mailboxId/drafts/:id", async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   const draft = await loadDraft(row, await providerToken(row, c.req.raw.headers), c.req.param("id"));
@@ -432,8 +464,7 @@ mailboxes.get("/:mailboxId/drafts/:id", async (c) => {
 mailboxes.post("/:mailboxId/drafts", draftLimit, async (c) => {
   const row = await ownedMailbox(c.get("session")!.user.id, c.req.param("mailboxId"));
   const content = await readDraftContent(c.req.raw, true);
-  const token = await providerToken(row, c.req.raw.headers, "modify");
-  const saved = await saveDraft(row, token, content);
+  const saved = await createDraft(row, c.req.raw.headers, content);
   return c.json(saved, 201);
 });
 mailboxes.put("/:mailboxId/drafts/:id", draftLimit, async (c) => {

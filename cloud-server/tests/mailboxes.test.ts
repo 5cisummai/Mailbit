@@ -1,3 +1,6 @@
+import { createMailbitAgent } from "../src/services/agent-service";
+import { ruleConfig, runIncomingEmailRule } from "../src/services/rule-runner";
+import { invokeCapability } from "../src/services/capabilities";
 import { embeddingInputs, enqueueMailEmbeddings } from "../src/services/semantic-mail";
 import { readPayload, removePayloads, savePayload } from "../src/services/categorization-payloads";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -16,6 +19,7 @@ let sessionToken = "";
 const googleId = crypto.randomUUID();
 const microsoftId = crypto.randomUUID();
 const originalFetch = globalThis.fetch;
+const ruleProviderWrites: unknown[] = [];
 
 beforeAll(async () => {
   const result = await createTestSession({ name: "Mailbox Test" });
@@ -29,6 +33,9 @@ beforeAll(async () => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     if (url.hostname === "gmail.googleapis.com") {
       if (new Headers(init?.headers).get("authorization") !== "Bearer test-google-token") throw new Error("Wrong Gmail token");
+      if (url.pathname.endsWith("/messages/older-invoice/attachments/body-part")) {
+        return Response.json({ data: Buffer.from("<p>Invoice total: <strong>$125</strong></p>").toString("base64url") });
+      }
       if (url.pathname.endsWith("/messages/m1/attachments/attachment-1")) {
         return Response.json({ data: Buffer.from([0, 255, 17]).toString("base64url") });
       }
@@ -43,9 +50,13 @@ beforeAll(async () => {
         const id = query === "in:archive" ? "a1" : label === "SENT" ? "s1" : label === "STARRED" ? "star1" : !label && !query ? "all1" : "m1";
         return Response.json({ messages: [{ id }], nextPageToken: label === "INBOX" ? "next" : null });
       }
+      if (url.pathname.endsWith("/messages/rule-message/modify")) {
+        ruleProviderWrites.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      }
       if (url.pathname.endsWith("/modify") || url.pathname.endsWith("/trash")) return new Response(null, { status: 204 });
       const id = url.pathname.split("/").pop()!;
-      return Response.json({ id, internalDate: "1700000000000", snippet: "Hello", labelIds: id === "star1" ? ["STARRED", "UNREAD"] : ["UNREAD", "Label_1"], payload: { headers: [{ name: "From", value: "LinkedIn <messages-noreply@linkedin.com>" }, { name: "To", value: "You <you@example.com>" }, { name: "Subject", value: id === "s1" ? "Sent test" : "Test" }], mimeType: "multipart/mixed", parts: [{ mimeType: "text/plain", body: { data: Buffer.from("Message body").toString("base64url") } }, { filename: "report.pdf", mimeType: "application/pdf", body: { attachmentId: "attachment-1" } }] } });
+      return Response.json({ id, internalDate: "1700000000000", snippet: "Hello", labelIds: id === "star1" ? ["STARRED", "UNREAD"] : ["UNREAD", "Label_1"], payload: { headers: [{ name: "From", value: "LinkedIn <messages-noreply@linkedin.com>" }, { name: "To", value: "You <you@example.com>" }, { name: "Subject", value: id === "s1" ? "Sent test" : "Test" }], mimeType: "multipart/mixed", parts: [id === "older-invoice" ? { mimeType: "text/html", body: { attachmentId: "body-part" } } : { mimeType: "text/plain", body: { data: Buffer.from("Message body").toString("base64url") } }, { filename: "report.pdf", mimeType: "application/pdf", body: { attachmentId: "attachment-1" } }] } });
     }
     if (url.hostname === "graph.microsoft.com") {
       if (new Headers(init?.headers).get("authorization") !== "Bearer test-graph-token") throw new Error("Wrong Graph token");
@@ -62,6 +73,7 @@ beforeAll(async () => {
       if (url.pathname === "/v1.0/me/messages/g1/attachments/inline-file") {
         return Response.json({ "@odata.type": "#microsoft.graph.fileAttachment", contentId: "<logo@example.test>" });
       }
+      if (url.pathname === "/v1.0/me/mailFolders/archive") return Response.json({ id: "graph-archive" });
       if (url.pathname.endsWith("/masterCategories")) return Response.json({ value: [{ displayName: "Projects" }] });
       if (init?.method && init.method !== "GET") return new Response(null, { status: 204 });
       const folder = url.pathname.match(/\/mailFolders\/([^/]+)\/messages$/)?.[1];
@@ -77,7 +89,7 @@ beforeAll(async () => {
       }
       const starred = allMail && url.searchParams.get("$filter") === "flag/flagStatus eq 'flagged'";
       const id = folder === "sentitems" ? "g-sent" : folder === "archive" ? "g-archive" : starred ? "g-starred" : allMail ? "g-all" : "g1";
-      const message = { id, subject: "Graph test", from: { emailAddress: { name: "Sender", address: "sender@example.com" } }, toRecipients: [{ emailAddress: { name: "Recipient", address: "recipient@example.com" } }], receivedDateTime: "2025-01-01T00:00:00Z", isRead: true, hasAttachments: true, bodyPreview: "Preview", body: { contentType: "text", content: "Graph body" }, flag: { flagStatus: starred ? "flagged" : "notFlagged" }, categories: ["Projects"] };
+      const message = { id, parentFolderId: "graph-archive", subject: "Graph test", from: { emailAddress: { name: "Sender", address: "sender@example.com" } }, toRecipients: [{ emailAddress: { name: "Recipient", address: "recipient@example.com" } }], receivedDateTime: "2025-01-01T00:00:00Z", isRead: true, hasAttachments: true, bodyPreview: "Preview", body: { contentType: "text", content: "Graph body" }, flag: { flagStatus: starred ? "flagged" : "notFlagged" }, categories: ["Projects"] };
       return Response.json(folder || allMail ? { value: [message] } : message);
     }
     throw new Error(`Unexpected network call: ${url.hostname}`);
@@ -88,6 +100,165 @@ afterAll(async () => {
   if (userId) await db.delete(user).where(eq(user.id, userId));
 });
 const headers = () => ({ authorization: `Bearer ${sessionToken}`, origin: "http://localhost:1420" });
+
+test("capability reads return metadata and archive state on both providers", async () => {
+  const context = { userId, headers: new Headers(headers()), hasGrant: () => true };
+  for (const [mailboxId, id, address, isRead] of [
+    [googleId, "m1", "messages-noreply@linkedin.com", false],
+    [microsoftId, "g1", "sender@example.com", true],
+  ] as const) {
+    const message = await invokeCapability({ ...context, mailboxId }, "email.get", [id]);
+    expect(message).toEqual({
+      id, threadId: id, from: { address }, isRead, isArchived: true,
+      subject: mailboxId === googleId ? "Test" : "Graph test",
+    });
+  }
+});
+
+test("capability dispatch fails closed for invalid input, grants, ownership and deferred actions", async () => {
+  const context = { userId, mailboxId: googleId, headers: new Headers(headers()), hasGrant: () => true };
+  await expect(invokeCapability(context, "email.archive", [123])).rejects.toThrow();
+  await expect(invokeCapability({ ...context, hasGrant: (grant) => grant === "email.get" }, "email.get", ["m1"]))
+    .rejects.toMatchObject({ status: 403 });
+  await expect(invokeCapability({ ...context, userId: crypto.randomUUID() }, "email.archive", ["m1"]))
+    .rejects.toMatchObject({ status: 404 });
+  await expect(invokeCapability(context, "email.archive", ["m1"])).rejects.toMatchObject({ status: 403 });
+  await expect(invokeCapability(context, "notify.send", [{ title: "Test", body: "Test" }]))
+    .rejects.toMatchObject({ code: "CAPABILITY_UNAVAILABLE" });
+  await expect(invokeCapability(context, "email.createDraft", [{ to: [], subject: "", body: "", replyTo: "m1" }]))
+    .rejects.toMatchObject({ code: "CAPABILITY_UNAVAILABLE" });
+});
+
+test("agent code reads selected message content through the mailbox capability grants", async () => {
+  const readSubject = { code: 'async () => (await mailbit.email.get(selection.emailIds[0])).subject' };
+  const options = { toolCallId: "agent-code", messages: [], context: {} };
+  const scope = { mailboxId: googleId, selectedEmailIds: ["m1"], hasGrant: () => true };
+  const run = createMailbitAgent("test/model", userId, scope).tools.run_code.execute!;
+  expect(await run(readSubject, options)).toEqual({ result: "Test" });
+
+  const denied = createMailbitAgent("test/model", userId, {
+    ...scope, hasGrant: (grant) => grant === "email.read" || grant === "email.read.metadata",
+  }).tools.run_code.execute!;
+  expect(await denied(readSubject, options)).toHaveProperty("error");
+  const foreign = createMailbitAgent("test/model", crypto.randomUUID(), scope).tools.run_code.execute!;
+  expect(await foreign(readSubject, options)).toHaveProperty("error");
+});
+
+test("agent keyword search uses the authorized mailbox without a selection", async () => {
+  const query = { code: 'async () => (await mailbit.email.search("old invoice")).map(({ id }) => id)' };
+  const options = { toolCallId: "agent-search", messages: [], context: {} };
+  const scope = { mailboxId: googleId, selectedEmailIds: [], hasGrant: () => true };
+  const activity: import("../src/db/app-schema").AgentActivity[] = [];
+  const run = createMailbitAgent("test/model", userId, scope, (event) => activity.push(event)).tools.run_code.execute!;
+  expect(await run(query, options)).toEqual({ result: ["older-invoice"] });
+  expect(activity).toMatchObject([
+    { action: "code", status: "running", code: query.code },
+    { action: "search", status: "running", query: "old invoice" },
+    {
+      action: "search", status: "done", query: "old invoice", count: 1,
+      preview: [{ subject: "Test", sender: "messages-noreply@linkedin.com" }],
+    },
+    { action: "code", status: "done", code: query.code },
+  ]);
+
+  expect(await run({ code: `async () => {
+    const [match] = await mailbit.email.search("old invoice");
+    const email = await mailbit.email.read(match.id);
+    return { date: match.receivedAt, body: email.body, hasAttachments: email.hasAttachments };
+  }` }, options)).toEqual({
+    result: { date: "2023-11-14T22:13:20.000Z", body: "Invoice total: $125", hasAttachments: true },
+  });
+  expect(activity.at(-2)).toMatchObject({
+    action: "read", status: "done",
+    preview: [{ receivedAt: "2023-11-14T22:13:20.000Z", snippet: "Invoice total: $125" }],
+  });
+
+  const denied = createMailbitAgent("test/model", userId, {
+    ...scope, hasGrant: (grant) => grant === "email.search",
+  }).tools.run_code.execute!;
+  expect(await denied(query, options)).toEqual({ error: "The mail provider denied access. Check the mailbox connection." });
+  expect(await run({ code: 'async () => mailbit.email.search(" ")' }, options)).toEqual({ error: "Invalid mail tool arguments. Search requires a query of 2 to 250 characters." });
+  const outlook = { userId, mailboxId: microsoftId, headers: new Headers(headers()), hasGrant: () => true };
+  expect(await invokeCapability(outlook, "email.search", ["old invoice"])).toMatchObject([
+    { id: "older-outlook-invoice", subject: "Old invoice", receivedAt: null },
+  ]);
+  expect(await invokeCapability(outlook, "email.read", ["g1"])).toMatchObject({
+    subject: "Graph test", receivedAt: "2025-01-01T00:00:00.000Z", body: "Graph body",
+  });
+});
+
+test("rules reject executable fields, unsupported actions and caller-controlled targets", () => {
+  const config = {
+    version: 1, trigger: "email.received",
+    conditions: [{ kind: "subjectContains", value: "invoice" }],
+    actions: [{ kind: "email.archive" }],
+  };
+  expect(ruleConfig.safeParse(config).success).toBe(true);
+  expect(ruleConfig.safeParse({ ...config, script: "fetch('https://example.com')" }).success).toBe(false);
+  expect(ruleConfig.safeParse({ ...config, actions: [{ kind: "email.archive", emailId: "other" }] }).success).toBe(false);
+  expect(ruleConfig.safeParse({ ...config, actions: [{ kind: "notify.send" }] }).success).toBe(false);
+  expect(ruleConfig.safeParse({ ...config, conditions: [] }).success).toBe(false);
+});
+
+test("rules use the event mailbox, match exact domains, and execute real actions in order", async () => {
+  const readOnly = "https://www.googleapis.com/auth/gmail.readonly";
+  await db.update(account).set({ scope: "https://www.googleapis.com/auth/gmail.modify" }).where(eq(account.id, googleId));
+  try {
+    const event = {
+      type: "email.received" as const, userId, mailboxId: googleId,
+      email: { id: "rule-message", threadId: "rule-thread", from: { address: "sender@EXAMPLE.com" }, subject: "New Invoice" },
+    };
+    const rule = {
+      userId, mailboxId: googleId, hasGrant: () => true, isActive: async () => true,
+      config: {
+        version: 1, trigger: "email.received",
+        conditions: [{ kind: "senderDomainIs", value: "example.com" }, { kind: "subjectContains", value: "invoice" }],
+        actions: [{ kind: "email.markRead" }, { kind: "email.archive" }],
+      },
+    };
+    expect(await runIncomingEmailRule(rule, { ...event, mailboxId: microsoftId })).toMatchObject({ status: "skipped", reason: "scope" });
+    const otherSender = { ...event.email, from: { address: "sender@example.com.other.test" } };
+    expect(await runIncomingEmailRule(rule, { ...event, email: otherSender })).toMatchObject({ status: "skipped", reason: "conditions" });
+    expect(await runIncomingEmailRule({ ...rule, isActive: async () => false }, event)).toMatchObject({ status: "stopped", reason: "inactive" });
+    expect(ruleProviderWrites).toEqual([]);
+
+    expect(await runIncomingEmailRule({ ...rule, hasGrant: (grant) => grant !== "email.archive" }, event))
+      .toEqual({ status: "failed", action: "email.archive", completed: ["email.markRead"] });
+    expect(await runIncomingEmailRule(rule, event))
+      .toEqual({ status: "completed", completed: ["email.markRead", "email.archive"] });
+    expect(ruleProviderWrites).toEqual([
+      { removeLabelIds: ["UNREAD"] }, { removeLabelIds: ["UNREAD"] }, { removeLabelIds: ["INBOX"] },
+    ]);
+  } finally {
+    await db.update(account).set({ scope: readOnly }).where(eq(account.id, googleId));
+  }
+});
+
+test("authenticated mailbox rule API creates, lists and disables owned rules", async () => {
+  const previous = process.env.CATEGORIZATION_INCOMING_SYNC;
+  process.env.CATEGORIZATION_INCOMING_SYNC = "true";
+  try {
+    const url = `/v1/mailboxes/${googleId}/rules`;
+    const config = {
+      version: 1, trigger: "email.received",
+      conditions: [{ kind: "subjectContains", value: "invoice" }],
+      actions: [{ kind: "email.categorize", category: "Primary" }],
+    };
+    const request = { method: "POST", body: JSON.stringify(config) };
+    expect((await app.request(url, request)).status).toBe(401);
+    const res = await app.request(url, { ...request, headers: headers() });
+    expect(res.status).toBe(201);
+    const { id } = await res.json();
+    expect(await (await app.request(url, { headers: headers() })).json()).toMatchObject([{ id, enabled: true }]);
+    expect(await (await app.request(`${url}/${id}/runs`, { headers: headers() })).json()).toEqual([]);
+    expect((await app.request(`/v1/mailboxes/${microsoftId}/rules/${id}`, { method: "DELETE", headers: headers() })).status).toBe(404);
+    expect((await app.request(`${url}/${id}`, { method: "DELETE", headers: headers() })).status).toBe(204);
+    expect(await (await app.request(url, { headers: headers() })).json()).toMatchObject([{ id, enabled: false }]);
+  } finally {
+    if (previous === undefined) delete process.env.CATEGORIZATION_INCOMING_SYNC;
+    else process.env.CATEGORIZATION_INCOMING_SYNC = previous;
+  }
+});
 
 test("compose capabilities are served before the mailbox ID route", async () => {
   const response = await app.request("/v1/mailboxes/compose-capabilities", { headers: headers() });

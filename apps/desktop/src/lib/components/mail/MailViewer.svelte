@@ -7,7 +7,7 @@
   import * as Avatar from "$lib/components/ui/avatar";
   import { Badge } from "$lib/components/ui/badge";
   import { Skeleton } from "$lib/components/ui/skeleton";
-  import { Archive, Trash2, Clock, Star, Tag, Tags, ChevronUp, ChevronDown, Paperclip, Reply, Forward, MailOpen, Mail, FileText, Info } from "@lucide/svelte";
+  import { Archive, Trash2, Clock, Star, Tag, Tags, ChevronUp, ChevronDown, Paperclip, Reply, Forward, MailOpen, Mail, FileText, AtSign } from "@lucide/svelte";
   import * as Tooltip from "$lib/components/ui/tooltip";
   import { privacySettings } from "$lib/settings/privacy.svelte";
   import { readingSettings, readingTextScale } from "$lib/settings/reading.svelte";
@@ -355,7 +355,7 @@
                         <Tooltip.Trigger>
                           {#snippet child({ props })}
                             <button {...props} type="button" class="shrink-0 rounded text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2" aria-label="Sender email">
-                              <Info class="size-4" aria-hidden="true" />
+                              <AtSign class="size-4" aria-hidden="true" />
                             </button>
                           {/snippet}
                         </Tooltip.Trigger>

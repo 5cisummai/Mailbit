@@ -199,7 +199,7 @@ async function cachedRequest<T>(path: string, options: RequestInit, key: string,
   return waitForConsumer(result, signal);
 }
 
-async function sendRequest<T>(path: string, options: RequestInit, token: string | null): Promise<T> {
+async function fetchRequest(path: string, options: RequestInit, token: string | null) {
   const headers = new Headers(options.headers);
   if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
   if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
@@ -209,6 +209,11 @@ async function sendRequest<T>(path: string, options: RequestInit, token: string 
   } catch {
     throw new Error("Could not reach the server. Check that it is running and try again.");
   }
+  return response;
+}
+
+async function sendRequest<T>(path: string, options: RequestInit, token: string | null): Promise<T> {
+  const response = await fetchRequest(path, options, token);
   const data = await response.json().catch(() => ({}));
   if (token !== getSessionToken()) throw new Error("Your session changed. Try again.");
   if (response.status === 401 || (path === "/api/auth/get-session" && !data?.user)) {
@@ -219,6 +224,89 @@ async function sendRequest<T>(path: string, options: RequestInit, token: string 
   if (path === "/api/auth/get-session" && !data?.user) return null as T;
   invalidateAfterWrite(path, options.method?.toUpperCase() ?? "GET", options.body);
   return data as T;
+}
+
+export type AgentActivity = {
+  id: string;
+  action: "code" | "search" | "read" | "reasoning";
+  status: "running" | "done" | "error";
+  count?: number;
+  durationMs?: number;
+  summary?: string;
+  code?: string;
+  query?: string;
+  preview?: { subject: string; sender: string; receivedAt?: string; snippet?: string }[];
+  error?: string;
+};
+
+export type AgentConversationSummary = { id: string; mailboxId: string | null; title: string; updatedAt: string };
+export type AgentConversation = Pick<AgentConversationSummary, "id" | "mailboxId" | "title"> & {
+  turns: {
+    id: string; prompt: string; reply: string | null; status: "pending" | "completed" | "failed";
+    activity: AgentActivity[]; notes: string[]; durationMs: number | null;
+  }[];
+};
+
+export type AgentProgressEvent =
+  | { type: "conversation"; id: string; turnId: string }
+  | { type: "activity"; activity: AgentActivity }
+  | { type: "text-delta" | "progress"; text: string };
+
+type AgentChatEvent =
+  | AgentProgressEvent
+  | { type: "reply"; text: string; conversationId: string; turnId: string; durationMs: number }
+  | { type: "error"; message: string };
+
+export async function streamAgentChat(
+  input: { mailboxId?: string; conversationId?: string; text: string },
+  onProgress: (event: AgentProgressEvent) => void,
+  signal: AbortSignal,
+) {
+  const token = sessionCache();
+  if (!token) throw new Error("Sign in to use Agent.");
+  const response = await fetchRequest("/v1/agent/chat", {
+    method: "POST",
+    headers: { Accept: "application/x-ndjson" },
+    body: JSON.stringify(input),
+    signal,
+  }, token);
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new ApiError(response.status, typeof data.message === "string" ? data.message : "Couldn’t start the agent.");
+  }
+  if (!response.headers.get("content-type")?.startsWith("application/x-ndjson")) {
+    const data = await response.json();
+    if (getSessionToken() !== token) throw new Error("Your session changed. Try again.");
+    if (typeof data.text === "string" && typeof data.conversationId === "string") return data as Extract<AgentChatEvent, { type: "reply" }>;
+    throw new Error("The agent returned an invalid reply.");
+  }
+  if (!response.body) throw new Error("The agent returned an empty response.");
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (getSessionToken() !== token) throw new Error("Your session changed. Try again.");
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      if (done && buffer) lines.push(buffer);
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line) as AgentChatEvent;
+        if (event.type === "conversation" || event.type === "activity" || event.type === "text-delta" || event.type === "progress") onProgress(event);
+        else if (event.type === "reply") return event;
+        else if (event.type === "error") throw new Error(event.message);
+      }
+      if (done) break;
+    }
+    throw new Error("The agent stopped before replying. Try again.");
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 export async function signInWithProvider(provider: "google" | "microsoft", signal?: AbortSignal, onSaving?: () => void) {

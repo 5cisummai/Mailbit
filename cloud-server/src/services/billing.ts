@@ -11,7 +11,7 @@ export const plans = {
 
 export type Plan = keyof typeof plans;
 type BillingAccount = typeof billingAccount.$inferSelect;
-type Operation = "classification" | "proposal" | "embedding";
+type Operation = "classification" | "proposal" | "embedding" | "agent";
 
 export class BillingError extends Error {
   constructor(public status: 403 | 429 | 503, message: string, public resetsAt?: Date) {
@@ -55,7 +55,9 @@ export async function requirePlan(userId: string, minimum: Plan) {
 function maximumCost(operation: Operation) {
   const raw = operation === "classification"
     ? process.env.AI_CLASSIFICATION_MAX_MICROS
-    : operation === "proposal" ? process.env.AI_PROPOSAL_MAX_MICROS : process.env.AI_EMBEDDING_MAX_MICROS;
+    : operation === "proposal" ? process.env.AI_PROPOSAL_MAX_MICROS
+    : operation === "agent" ? process.env.AI_AGENT_MAX_MICROS ?? "100000"
+    : process.env.AI_EMBEDDING_MAX_MICROS;
   const amount = Number(raw);
   if (!Number.isSafeInteger(amount) || amount <= 0 || amount > plans.free.aiMicros) {
     throw new BillingError(503, "AI billing is not configured for this operation.");

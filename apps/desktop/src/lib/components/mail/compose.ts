@@ -29,6 +29,42 @@ export function extractEmail(value: string): string | null {
   return emailPattern.test(candidate) ? candidate : null;
 }
 
+export type RecipientChip = { name?: string; email: string };
+
+/** Parse one address token into a chip, or null if it isn’t a valid email. */
+export function parseAddressToken(part: string): RecipientChip | null {
+  const email = extractEmail(part);
+  if (!email || /\s/.test(email)) return null;
+  const bracketed = part.trim().match(/^(.*?)\s*<([^<>]*)>\s*$/);
+  const name = bracketed?.[1]?.trim().replace(/^["']|["']$/g, "");
+  if (name && name.toLowerCase() !== email.toLowerCase()) return { name, email };
+  return { email };
+}
+
+/** Split a recipient field into confirmed chips plus an optional trailing draft fragment. */
+export function splitRecipientValue(value: string): { chips: RecipientChip[]; draft: string } {
+  const parts = parseRecipients(value);
+  const chips: RecipientChip[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const chip = parseAddressToken(parts[index]);
+    if (chip) {
+      chips.push(chip);
+      continue;
+    }
+    return { chips, draft: parts.slice(index).join(", ") };
+  }
+  // Keep a trailing separator’s empty draft out; unfinished text without a separator
+  // is already captured as the last invalid part above.
+  return { chips, draft: "" };
+}
+
+export function serializeRecipientChips(chips: readonly RecipientChip[], draft = ""): string {
+  const confirmed = chips.map((chip) => (chip.name ? `${chip.name} <${chip.email}>` : chip.email));
+  const trimmed = draft.trim();
+  if (!trimmed) return confirmed.join(", ");
+  return confirmed.length ? `${confirmed.join(", ")}, ${draft}` : draft;
+}
+
 export function replyAddress(message: ReplyAddressSource): string {
   const replyTo = message.replyTo?.[0];
   return (replyTo ? extractEmail(replyTo) : null)

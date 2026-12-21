@@ -1,7 +1,9 @@
+import { enqueueIncomingRuleRuns } from "./rule-jobs";
+import type { EmailSnapshot } from "@mailbit/capabilities";
 import { enqueueMailEmbeddings } from "./semantic-mail";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { categorizationMailbox as mailbox, categorizationSync as sync, categorizationView as view } from "../db/app-schema";
+import { mailRule, categorizationMailbox as mailbox, categorizationSync as sync, categorizationView as view } from "../db/app-schema";
 import { account } from "../db/auth-schema";
 import { db } from "../db/client";
 import { queueSummaries, scheduleBackfills } from "./categorization-jobs";
@@ -12,13 +14,16 @@ import { asMailbox } from "./mailbox-oauth";
 const gmail = "https://gmail.googleapis.com/gmail/v1/users/me";
 const graph = "https://graph.microsoft.com/v1.0";
 const deltaPath = "/v1.0/me/mailFolders/inbox/messages/delta";
-const deltaStart = "https://graph.microsoft.com" + deltaPath + "?changeType=created&$select=id,from,subject,bodyPreview";
+const deltaStart = "https://graph.microsoft.com" + deltaPath + "?changeType=created&$select=id,conversationId,from,subject,bodyPreview";
 const fifteenMinutes = 15 * 60_000;
 const day = 24 * 60 * 60_000;
 
 export function incomingSyncEnabled() {
   return process.env.CATEGORIZATION_INCOMING_SYNC === "true";
 }
+
+const activeRules = sql`exists (select 1 from ${mailRule} where ${mailRule.mailboxId} = ${mailbox.mailboxId} and ${mailRule.enabled})`;
+const syncNeeded = sql`(${mailbox.generation} is not null or ${activeRules})`;
 
 function outlookClientState(mailboxId: string) {
   const secret = process.env.CATEGORIZATION_WEBHOOK_SECRET;
@@ -30,14 +35,13 @@ export async function requestGmailSync(address: string) {
   await db.update(sync).set({
     requested: true,
     availableAt: sql`case when ${sync.lease} is null and ${sync.error} is null then now() else ${sync.availableAt} end`,
-  }).where(and(eq(sync.address, address.toLowerCase()), sql`${sync.subscriptionId} is null and exists (select 1 from ${mailbox} where ${mailbox.mailboxId} = ${sync.mailboxId} and ${mailbox.generation} is not null)`));
+  }).where(and(eq(sync.address, address.toLowerCase()), sql`${sync.subscriptionId} is null and exists (select 1 from ${mailbox} where ${mailbox.mailboxId} = ${sync.mailboxId} and ${syncNeeded})`));
 }
 
 export async function requestOutlookSync(subscriptionId: string, clientState: string, lifecycle?: string) {
-  const rows = await db.select({ id: sync.mailboxId, generation: mailbox.generation })
-    .from(sync).innerJoin(mailbox, eq(mailbox.mailboxId, sync.mailboxId)).where(eq(sync.subscriptionId, subscriptionId));
+  const rows = await db.select({ id: sync.mailboxId })
+    .from(sync).innerJoin(mailbox, eq(mailbox.mailboxId, sync.mailboxId)).where(and(eq(sync.subscriptionId, subscriptionId), syncNeeded));
   for (const row of rows) {
-    if (!row.generation) continue;
     const expected = outlookClientState(row.id);
     if (!/^[a-f0-9]{64}$/.test(clientState) || !timingSafeEqual(Buffer.from(expected), Buffer.from(clientState))) continue;
     await db.update(sync).set({
@@ -51,6 +55,7 @@ export async function requestOutlookSync(subscriptionId: string, clientState: st
 type SyncJob = typeof sync.$inferSelect;
 type ChangePage = {
   summaries: Summary[];
+  received?: EmailSnapshot[];
   checkpoint: string | null;
   pageCursor: string | null;
   initializing: boolean;
@@ -77,15 +82,20 @@ async function gmailChanges(row: Mailbox, token: string, job: SyncJob): Promise<
   if (job.pageCursor) params.set("pageToken", job.pageCursor);
   const result = await providerFetch(gmail + "/history?" + params, token);
   const ids = new Set<string>();
+  const receivedIds = new Set<string>();
   for (const entry of result.history ?? []) {
     for (const added of entry.messagesAdded ?? []) {
-      if (validProviderId(added.message?.id)) ids.add(added.message.id);
+      if (validProviderId(added.message?.id)) {
+        ids.add(added.message.id);
+        receivedIds.add(added.message.id);
+      }
     }
     for (const added of entry.labelsAdded ?? []) {
       if (added.labelIds?.includes("INBOX") && validProviderId(added.message?.id)) ids.add(added.message.id);
     }
   }
   const summaries: Summary[] = [];
+  const received: EmailSnapshot[] = [];
   const messageIds = [...ids];
   for (let offset = 0; offset < messageIds.length; offset += 4) {
     const batch = await Promise.all(messageIds.slice(offset, offset + 4).map(async (id) => {
@@ -96,11 +106,18 @@ async function gmailChanges(row: Mailbox, token: string, job: SyncJob): Promise<
         throw error;
       }
     }));
-    summaries.push(...batch.filter((message) => message !== null));
+    for (const message of batch) {
+      if (!message) continue;
+      summaries.push(message);
+      if (receivedIds.has(message.id)) received.push({
+        id: message.id, threadId: message.conversationId ?? message.id,
+        from: { address: message.senderEmail ?? "" }, subject: message.subject,
+      });
+    }
   }
   const pageCursor = result.nextPageToken ?? null;
   if (!pageCursor && typeof result.historyId !== "string") throw new Error("Missing Gmail history checkpoint");
-  return { summaries, checkpoint: pageCursor ? job.checkpoint : result.historyId, pageCursor, initializing: false, recoveryBackfill: false };
+  return { summaries, received, checkpoint: pageCursor ? job.checkpoint : result.historyId, pageCursor, initializing: false, recoveryBackfill: false };
 }
 
 function validProviderId(value: unknown): value is string {
@@ -146,13 +163,22 @@ async function outlookChanges(token: string, job: SyncJob): Promise<ChangePage> 
   const result = await providerFetch(graphCursor(url), token, "GET", undefined, { Prefer: "odata.maxpagesize=50" });
   const pageCursor = result["@odata.nextLink"] ? graphCursor(result["@odata.nextLink"]) : null;
   const checkpoint = pageCursor ? job.checkpoint : graphCursor(result["@odata.deltaLink"]);
+  const received: EmailSnapshot[] = [];
   const summaries = job.initializing ? [] : (result.value ?? []).flatMap((message: {
-    id: unknown; "@removed"?: unknown; from?: { emailAddress?: { name?: string; address?: string } }; subject?: string; bodyPreview?: string;
-  }): Summary[] => !message["@removed"] && validProviderId(message.id) ? [{
-    id: message.id, sender: message.from?.emailAddress?.name ?? message.from?.emailAddress?.address ?? "Unknown sender",
-    subject: message.subject ?? "(No subject)", preview: message.bodyPreview ?? "",
-  }] : []);
-  return { summaries, checkpoint, pageCursor, initializing: job.initializing && !!pageCursor, recoveryBackfill: job.initializing && !pageCursor };
+    id: unknown; "@removed"?: unknown; conversationId?: string;
+    from?: { emailAddress?: { name?: string; address?: string } }; subject?: string; bodyPreview?: string;
+  }): Summary[] => {
+    if (message["@removed"] || !validProviderId(message.id)) return [];
+    received.push({
+      id: message.id, threadId: message.conversationId ?? message.id,
+      from: { address: message.from?.emailAddress?.address ?? "" }, subject: message.subject ?? "",
+    });
+    return [{
+      id: message.id, sender: message.from?.emailAddress?.name ?? message.from?.emailAddress?.address ?? "Unknown sender",
+      subject: message.subject ?? "(No subject)", preview: message.bodyPreview ?? "",
+    }];
+  });
+  return { summaries, received, checkpoint, pageCursor, initializing: job.initializing && !!pageCursor, recoveryBackfill: job.initializing && !pageCursor };
 }
 
 export async function runIncomingSyncOnce(tokenFor: typeof offlineProviderToken = offlineProviderToken) {
@@ -160,19 +186,19 @@ export async function runIncomingSyncOnce(tokenFor: typeof offlineProviderToken 
   const lease = crypto.randomUUID();
   const claimed = await db.transaction(async (tx) => {
     await tx.execute(sql`insert into categorization_sync (mailbox_id)
-      select mailbox_id from categorization_mailbox where generation is not null
+      select mailbox_id from categorization_mailbox where ${syncNeeded}
       and not exists (select 1 from categorization_sync where categorization_sync.mailbox_id = categorization_mailbox.mailbox_id)
       on conflict do nothing`);
     const [next] = await tx.select({ job: sync, row: account, generation: mailbox.generation })
       .from(sync).innerJoin(mailbox, eq(mailbox.mailboxId, sync.mailboxId))
       .innerJoin(account, eq(account.id, sync.mailboxId))
-      .where(sql`${sync.availableAt} <= now() and ${mailbox.generation} is not null`)
+      .where(sql`${sync.availableAt} <= now() and ${syncNeeded}`)
       .orderBy(sync.availableAt).limit(1).for("update", { of: sync, skipLocked: true });
     if (next) await tx.update(sync).set({ lease, requested: false, availableAt: sql`now() + interval '5 minutes'` })
       .where(eq(sync.mailboxId, next.job.mailboxId));
     return next;
   });
-  if (!claimed?.generation) return false;
+  if (!claimed) return false;
   const { job, generation } = claimed;
   const owned = and(eq(sync.mailboxId, job.mailboxId), eq(sync.lease, lease));
   try {
@@ -203,12 +229,14 @@ export async function runIncomingSyncOnce(tokenFor: typeof offlineProviderToken 
     const indexed = await db.transaction(async (tx) => {
       const [current] = await tx.select().from(mailbox).where(eq(mailbox.mailboxId, job.mailboxId)).for("update");
       if (current?.generation !== generation) return;
-      const { summaries, recoveryBackfill, ...checkpoint } = page;
+      const { summaries, received, recoveryBackfill, ...checkpoint } = page;
       const [saved] = await tx.update(sync).set({
         ...checkpoint, error: null, lease: null,
         availableAt: sql`case when ${sync.requested} or ${!!page.pageCursor} then now() else now() + interval '15 minutes' end`,
       }).where(owned).returning();
       if (!saved) return;
+      await enqueueIncomingRuleRuns(tx, job.mailboxId, received ?? [], new Date(fetchedAt));
+      if (!generation) return;
       const versions = await tx.select({ version: view.version }).from(view).where(eq(view.mailboxId, job.mailboxId));
       if (recoveryBackfill) {
         // Restart existing discovery so it includes messages received during cursor initialization.

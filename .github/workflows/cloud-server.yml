@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "cloud-server/**"
+      - "packages/capabilities/**"
       - ".github/workflows/cloud-server.yml"
 
 defaults:

@@ -1,3 +1,4 @@
+import { markInterruptedRuleRuns, runRuleJobOnce } from "./services/rule-jobs";
 import { runMailEmbeddingOnce, semanticMailAvailable } from "./services/semantic-mail";
 import { diagnostic, diagnosticError } from "./lib/diagnostics";
 import { runBackfillOnce, runCategorizationOnce } from "./services/categorization-jobs";
@@ -23,6 +24,11 @@ export function startCategorizationWorker() {
   const tasks = [
     drain("classification jobs", () => runCategorizationOnce(model, undefined, priority)),
     drain("backfill jobs", runBackfillOnce),
+    drain("mail rules", async () => {
+      if (await runRuleJobOnce()) return true;
+      await markInterruptedRuleRuns();
+      return false;
+    }),
   ];
   if (incomingSyncEnabled()) tasks.push(drain("mailbox sync", runIncomingSyncOnce));
   if (semanticMailAvailable()) tasks.push(drain("mail embeddings", runMailEmbeddingOnce));

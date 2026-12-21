@@ -7,8 +7,7 @@ Bun + Hono + PostgreSQL + Drizzle Kit + Better Auth server.
 1. Install dependencies:
 
    ```bash
-   bun add hono better-auth drizzle-orm postgres
-   bun add --dev @types/bun drizzle-kit typescript
+   bun install --frozen-lockfile
    ```
 
 2. Configure the environment:
@@ -36,6 +35,11 @@ To run only the server after the database is already ready:
    ```bash
    bun run dev
    ```
+
+The cloud server consumes the internal `packages/capabilities` package through a
+relative file dependency. Railway builds need the repository root as their build
+context, with install, start, and pre-deploy commands run from `cloud-server`. See
+`cloud-server/railway.toml` for the migration command.
 
 For production, use:
 
@@ -366,7 +370,7 @@ administrative credentials outside app builds and capture runtimes.
 ## Semantic mail search
 
 The database needs pgvector 0.7 or later before running migrations. Local
-Compose and the integration runner use the pgvector PostgreSQL 16 image.
+Compose and the integration runner use the pgvector PostgreSQL 18 image.
 Provision the extension on the deployment database before deploying the schema
 change.
 
@@ -381,3 +385,38 @@ when it is enabled. It also indexes Inbox pages loaded in the app and messages
 discovered by categorization backfill. Gmail and Outlook search covers mail
 that has not been indexed. Disabling semantic search deletes the user's queued
 jobs and stored vectors.
+
+## Incoming mail rules
+
+Enable incoming sync with the existing provider watch and webhook configuration
+(`CATEGORIZATION_INCOMING_SYNC=true`). Rules work with AI categorization disabled.
+The first watch establishes a cursor. Rules process new messages discovered by
+subsequent syncs.
+
+Use the authenticated mailbox API to create a rule with
+`POST /v1/mailboxes/:mailboxId/rules`:
+
+```json
+{
+  "version": 1,
+  "trigger": "email.received",
+  "conditions": [{ "kind": "senderDomainIs", "value": "usc.edu" }],
+  "actions": [{ "kind": "email.markRead" }, { "kind": "email.archive" }]
+}
+```
+
+All conditions must match. Conditions support exact sender, exact sender domain,
+and case-insensitive subject substring. Actions support categorizing by name in
+the current taxonomy, marking as read, and archiving. If used, archive must come
+last because it can change a provider message ID. Creating a rule approves the
+listed actions for that mailbox. Rules are immutable; disable a rule and create
+a replacement to change it. There is a limit of 20 enabled rules per mailbox.
+
+List rules at `GET /v1/mailboxes/:mailboxId/rules`, view the latest 50 outcomes at
+`GET /v1/mailboxes/:mailboxId/rules/:ruleId/runs`, and disable a rule with
+`DELETE /v1/mailboxes/:mailboxId/rules/:ruleId`. Disabling prevents future actions
+after the worker observes it. A provider request already in flight can finish.
+
+The worker claims queued runs once and stops at the first unsuccessful action.
+It records interrupted runs without replaying them because a provider may
+already have accepted a write. Rule config is data, with no JavaScript execution.

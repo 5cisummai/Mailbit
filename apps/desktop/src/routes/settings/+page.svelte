@@ -106,7 +106,9 @@
       <h1 id="settings-section-title" class="mb-6 text-2xl font-medium tracking-normal">{section.title}</h1>
 
       {#if section.id === "smart-features"}
-        <SmartCategorization />
+        <div class="flex flex-col gap-6">
+          <SmartCategorization />
+        </div>
       {:else if section.id === "shortcuts"}
         <ShortcutReference />
       {:else if section.id === "about"}
