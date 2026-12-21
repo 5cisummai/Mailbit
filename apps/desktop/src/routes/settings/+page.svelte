@@ -11,7 +11,6 @@
   import * as Select from "$lib/components/ui/select";
   import * as Sidebar from "$lib/components/ui/sidebar";
   import { desktopSidebarContentClass, desktopSidebarLabelClass, desktopSidebarRowClass, desktopSidebarWidth } from "$lib/components/ui/sidebar/desktop-sidebar";
-  import { aiSettings } from "$lib/settings/ai.svelte";
   import { settingsSections } from "$lib/settings/search";
   import { appearanceModes, mailListAvatarModes, uiSettings } from "$lib/settings/ui.svelte";
   import { ArrowLeft, BookOpen, CreditCard, Info, Keyboard, List, Monitor, Navigation, ShieldCheck, UserRound } from "@lucide/svelte";
@@ -108,24 +107,6 @@
 
       {#if section.id === "smart-features"}
         <div class="flex flex-col gap-6">
-          <Item.Group class={groupClass}>
-            <Item.Root size="sm" role="listitem" class={itemClass}>
-              <Item.Content>
-                <Item.Title><label for="ai-agent">Agent</label></Item.Title>
-                <Item.Description id="ai-agent-description" class="line-clamp-none">
-                  Ask questions and run mail tasks with the Agent. Turn this off to hide Agent from the sidebar.
-                </Item.Description>
-              </Item.Content>
-              <Item.Actions>
-                <Checkbox
-                  id="ai-agent"
-                  aria-describedby="ai-agent-description"
-                  checked={aiSettings.agent.checked}
-                  onCheckedChange={(checked) => aiSettings.agent.set(checked === true)}
-                />
-              </Item.Actions>
-            </Item.Root>
-          </Item.Group>
           <SmartCategorization />
         </div>
       {:else if section.id === "shortcuts"}

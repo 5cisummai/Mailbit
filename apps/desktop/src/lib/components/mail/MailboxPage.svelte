@@ -20,7 +20,6 @@
   import { MediaQuery, SvelteSet } from "svelte/reactivity";
   import * as Command from "$lib/components/ui/command";
   import { Input } from "$lib/components/ui/input";
-  import { aiSettings } from "$lib/settings/ai.svelte";
   import { uiSettings } from "$lib/settings/ui.svelte";
   import { readingSettings } from "$lib/settings/reading.svelte";
   import { onMount, tick, untrack } from "svelte";
@@ -29,11 +28,11 @@
   import MailList from "./MailList.svelte";
   import MailListRow from "./MailListRow.svelte";
   import MailEmptyState from "./MailEmptyState.svelte";
-  import AgentChat from "$lib/components/agent/AgentChat.svelte";
   import MailViewer from "./MailViewer.svelte";
   import { openReaderWindow } from "./reader-window";
   import { CloudDownload, ExternalLink } from "@lucide/svelte";
   import ComposeView, { flushDraftSaves } from "./ComposeView.svelte";
+  import RulesView from "./RulesView.svelte";
   import { buildCorrespondentIndex } from "./correspondent-index";
   import { desktopUpdates, downloadDesktopUpdate, restartToUpdate } from "$lib/desktop-updates.svelte";
   import AiFilterDialog from "./AiFilterDialog.svelte";
@@ -62,7 +61,7 @@
   import * as Resizable from "$lib/components/ui/resizable";
   import * as Sidebar from "$lib/components/ui/sidebar";
   import { desktopSidebarContentClass, desktopSidebarLabelClass, desktopSidebarRowClass, desktopSidebarWidth } from "$lib/components/ui/sidebar/desktop-sidebar";
-  import { Inbox, Send, FileText, Archive, Search, Mail, SquarePen, Star, Trash2, Navigation, Wand2, Clock, CircleAlert, Settings, ChevronLeft, ChevronRight, ChevronsUpDown, LogOut, ListFilter, Ellipsis, SlidersHorizontal, MailOpen, List, Layers, Mails, ArrowDownWideNarrow, ArrowUpNarrowWide, UserRound, Type, RotateCcw, RefreshCw, Columns2, PanelTop, Paperclip, ArrowLeft, ArrowUp, ArrowDown, Keyboard } from "@lucide/svelte";
+  import { Inbox, Send, FileText, Archive, Search, Mail, SquarePen, Star, Trash2, Wand2, Clock, CircleAlert, Settings, ChevronLeft, ChevronRight, ChevronsUpDown, LogOut, ListFilter, Ellipsis, SlidersHorizontal, MailOpen, List, Layers, Mails, ArrowDownWideNarrow, ArrowUpNarrowWide, UserRound, Type, RotateCcw, RefreshCw, Columns2, PanelTop, Paperclip, ArrowLeft, ArrowUp, ArrowDown, Keyboard, ListChecks } from "@lucide/svelte";
 
   const refreshInBackground = isTauri() && /Macintosh/i.test(navigator.userAgent);
   let { folder: routeFolder }: { folder: MailFolderId } = $props();
@@ -1674,11 +1673,11 @@
     }
   }
 
-  const actions = $derived([
+  const actions = [
     { label: "Compose", icon: SquarePen },
     { label: "Search", icon: Search },
-    ...(aiSettings.agent.checked ? [{ label: "Agent", icon: Navigation }] : []),
-  ]);
+    { label: "Rules", icon: ListChecks },
+  ];
   const primaryFolders = [{ label: "Starred", icon: Star }, { label: "Archive", icon: Archive }];
   const secondaryFolders = [
     { label: "Sent", icon: Send },
@@ -1702,12 +1701,6 @@
   });
   const selectedItem = $derived(overlayItem ?? folderLabel);
   const isMailView = $derived(overlayItem === null);
-
-  $effect(() => {
-    if (overlayItem === "Agent" && !aiSettings.agent.checked) {
-      overlayItem = null;
-    }
-  });
 
   async function restoreQueuedDraft(path: string, draft: ComposeDraftState) {
     if (window.location.pathname !== path) await goto(path);
@@ -1738,7 +1731,6 @@
       openCompose();
       return;
     }
-    if (label === "Agent" && !aiSettings.agent.checked) return;
     overlayItem = label;
   }
 
@@ -2517,10 +2509,16 @@
           />
         {/key}
       </div>
-    {:else if selectedItem === "Agent"}
-      {#key JSON.stringify([user?.id, selectedMailbox])}
-        <AgentChat mailboxId={selectedMailbox || undefined} />
-      {/key}
+    {:else if selectedItem === "Rules"}
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+        {#key selectedMailbox}
+          <RulesView
+            mailboxId={selectedMailbox}
+            mailboxEmail={selectedMailboxDetails?.email}
+            canModify={canModify}
+          />
+        {/key}
+      </div>
     {:else}
       <MailEmptyState
         icon={actions.find((action) => action.label === selectedItem)?.icon ?? Mail}
